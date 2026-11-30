@@ -1,7 +1,12 @@
-import { prisma } from "../../config/database.js";
-import type { CreateUserInput, ListUsersInput, UpdateUserInput } from "./user.types.js";
 
-// Fields safe to expose — never includes passwordHash
+import { prisma } from "../../config/database.js";
+import type {
+  CreateUserInput,
+  ListUsersInput,
+  UpdateUserInput,
+} from "./user.types.js";
+
+// Fields safe to expose — never includes passwordHash.
 export const safeUserSelect = {
   id: true,
   firstName: true,
@@ -75,28 +80,61 @@ export const safeUserSelect = {
 
 export const userRepository = {
   create(data: CreateUserInput) {
-    return prisma.user.create({ data, select: safeUserSelect });
+    return prisma.user.create({
+      data,
+      select: safeUserSelect,
+    });
   },
 
-  async findMany({ page, limit }: ListUsersInput) {
+  async findMany({ page, limit, search, role, status }: ListUsersInput) {
+    const where = {
+      ...(role ? { role } : {}),
+      ...(status
+        ? { isActive: status === "ACTIVE" }
+        : {}),
+      ...(search
+        ? {
+            OR: [
+              { firstName: { contains: search } },
+              { middleName: { contains: search } },
+              { surname: { contains: search } },
+              { email: { contains: search } },
+              { phone: { contains: search } },
+            ],
+          }
+        : {}),
+    };
+
     const [users, total] = await prisma.$transaction([
       prisma.user.findMany({
+        where,
         select: safeUserSelect,
         skip: (page - 1) * limit,
         take: limit,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        orderBy: [
+          { createdAt: "desc" },
+          { id: "desc" },
+        ],
       }),
-      prisma.user.count(),
+
+      prisma.user.count({ where }),
     ]);
+
     return { users, total };
   },
 
   findById(id: string) {
-    return prisma.user.findUnique({ where: { id }, select: safeUserSelect });
+    return prisma.user.findUnique({
+      where: { id },
+      select: safeUserSelect,
+    });
   },
 
   findByEmail(email: string) {
-    return prisma.user.findUnique({ where: { email }, select: safeUserSelect });
+    return prisma.user.findUnique({
+      where: { email },
+      select: safeUserSelect,
+    });
   },
 
   findByEmailWithCredentials(email: string) {
@@ -110,18 +148,51 @@ export const userRepository = {
   },
 
   update(id: string, data: UpdateUserInput) {
-    return prisma.user.update({ where: { id }, data, select: safeUserSelect });
+    return prisma.user.update({
+      where: { id },
+      data,
+      select: safeUserSelect,
+    });
   },
 
   updateLoggedInAt(id: string, loggedInAt: Date = new Date()) {
     return prisma.user.update({
       where: { id },
       data: { loggedInAt },
-      select: { id: true, loggedInAt: true },
+      select: {
+        id: true,
+        loggedInAt: true,
+      },
+    });
+  },
+
+  async findDeletionDependencies(id: string) {
+    return prisma.user.findUnique({
+      where: { id },
+      select: {
+        student: {
+          select: { id: true },
+        },
+        taughtCourses: {
+          select: { id: true },
+        },
+        createdMaterials: {
+          select: { id: true },
+        },
+        createdAssignments: {
+          select: { id: true },
+        },
+        gradedSubmissions: {
+          select: { id: true },
+        },
+      },
     });
   },
 
   delete(id: string) {
-    return prisma.user.delete({ where: { id }, select: { id: true } });
+    return prisma.user.delete({
+      where: { id },
+      select: { id: true },
+    });
   },
 };

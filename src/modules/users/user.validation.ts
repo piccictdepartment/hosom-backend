@@ -1,7 +1,7 @@
+
 import { z } from "zod";
 
-export const roleEnum = 
-[
+export const roleEnum = [
   "STUDENT",
   "LECTURER",
   "SECRETARIAT",
@@ -25,16 +25,37 @@ const userBody = z
   })
   .strict();
 
-const userParams = z.object({ id: z.uuid() });
+const userParams = z.object({
+  id: z.uuid(),
+});
 
-export const createUserSchema = z.object({ body: userBody });
-export const getUserSchema = z.object({ params: userParams });
-export const updateUserSchema = z.object({
-  params: userParams,
-  body: userBody.partial().refine((body) => Object.keys(body).length > 0, {
-    message: "Provide at least one field to update",
+// Create user
+export const createUserSchema = z.object({
+  body: userBody.extend({
+    password: z.string().min(8).max(128).optional(),
   }),
 });
+
+// Get one user
+export const getUserSchema = z.object({
+  params: userParams,
+});
+
+// Update user details and account activation
+export const updateUserSchema = z.object({
+  params: userParams,
+  body: userBody
+    .extend({
+      isActive: z.boolean().optional(),
+    })
+    .partial()
+    .strict()
+    .refine((body) => Object.keys(body).length > 0, {
+      message: "Provide at least one field to update",
+    }),
+});
+
+// List, search and filter users
 export const listUsersSchema = z.object({
   query: z
     .object({
@@ -44,12 +65,19 @@ export const listUsersSchema = z.object({
         .transform(Number)
         .pipe(z.number().int().max(1000000))
         .default(1),
+
       limit: z
         .string()
         .regex(/^[1-9]\d*$/)
         .transform(Number)
         .pipe(z.number().int().max(100))
         .default(20),
+
+      search: z.string().trim().max(150).optional(),
+
+      role: z.enum(roleEnum).optional(),
+
+      status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
     })
     .strict(),
 });

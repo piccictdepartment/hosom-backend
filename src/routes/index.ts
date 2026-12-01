@@ -1,4 +1,5 @@
 import { Router } from "express";
+import admissionRouter from "../modules/Admissions/admission.routes.js";
 import { authRouter } from "../modules/auth/auth.routes.js";
 import { userRouter } from "../modules/users/user.routes.js";
 import { programRouter } from "../modules/programs/program.routes.js";
@@ -24,3 +25,4 @@ apiRouter.use("/assignments", assignmentRouter);
 apiRouter.use("/submissions", submissionRouter);
 apiRouter.use("/courses/:courseId", courseMaterialRouter);
 apiRouter.use("/courses/:courseId", courseAssignmentRouter);
+apiRouter.use("/admissions", admissionRouter);

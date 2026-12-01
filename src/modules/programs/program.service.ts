@@ -26,4 +26,8 @@ export const programService = {
     if (!(await prisma.program.findUnique({ where: { id }, select: { id: true } }))) throw new AppError(404, "PROGRAM_NOT_FOUND", "Programme not found");
     return prisma.program.update({ where: { id }, data: input });
   },
+  async remove(id: string) {
+    if (!(await prisma.program.findUnique({ where: { id }, select: { id: true } }))) throw new AppError(404, "PROGRAM_NOT_FOUND", "Programme not found");
+    await prisma.program.delete({ where: { id } });
+  },
 };

@@ -10,3 +10,4 @@ programRouter.get("/", validate(listProgramsSchema), programController.list);
 programRouter.get("/:id", validate(programIdSchema), programController.getById);
 programRouter.post("/", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(createProgramSchema), programController.create);
 programRouter.patch("/:id", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(updateProgramSchema), programController.update);
+programRouter.delete("/:id", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(programIdSchema), programController.remove);

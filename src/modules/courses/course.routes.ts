@@ -11,5 +11,6 @@ courseRouter.get("/:courseId/enrollments", authenticate, authorize("SYSTEM_ADMIN
 courseRouter.get("/:id", authenticate, validate(courseIdSchema), courseController.getById);
 courseRouter.post("/", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(createCourseSchema), courseController.create);
 courseRouter.patch("/:id", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(updateCourseSchema), courseController.update);
+courseRouter.delete("/:id", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(courseIdSchema), courseController.remove);
 courseRouter.post("/:courseId/lecturers", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(assignLecturerSchema), courseController.assignLecturer);
 courseRouter.delete("/:courseId/lecturers/:lecturerId", authenticate, authorize("SYSTEM_ADMIN", "HEAD_OF_PROGRAMS", "ADMINISTRATION"), validate(courseLecturerParamsSchema), courseController.removeLecturer);

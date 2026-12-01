@@ -134,7 +134,7 @@ model Course {
   lecturers        CourseLecturer[]
   units            CourseUnit[]
   academicPeriod   AcademicPeriod?    @relation(fields: [academicPeriodId], references: [id])
-  program          Program?           @relation(fields: [programId], references: [id])
+  program          Program?           @relation(fields: [programId], references: [id], onDelete: SetNull)
   enrollments      Enrollment[]
   materials        LearningMaterial[]
 

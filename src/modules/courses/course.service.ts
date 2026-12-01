@@ -36,6 +36,17 @@ export const courseService = {
     if (!(await prisma.course.findUnique({ where: { id }, select: { id: true } }))) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
     return prisma.course.update({ where: { id }, data: input });
   },
+  async remove(id: string) {
+    const course = await prisma.course.findUnique({
+      where: { id },
+      select: { id: true, _count: { select: { enrollments: true } } },
+    });
+    if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
+    if (course._count.enrollments > 0) {
+      throw new AppError(409, "COURSE_HAS_ENROLLMENTS", "Cannot delete a course that has student enrollments");
+    }
+    await prisma.course.delete({ where: { id } });
+  },
   async assignLecturer(courseId: string, input: z.infer<typeof assignLecturerSchema>["body"]) {
     const [course, lecturer] = await Promise.all([
       prisma.course.findUnique({ where: { id: courseId }, select: { id: true } }),

@@ -22,4 +22,9 @@ const update: RequestHandler = async (_req, res) => {
   const { params, body } = res.locals.validated as z.infer<typeof updateProgramSchema>;
   sendSuccess(res, await programService.update(params.id, body));
 };
-export const programController = { list, getById, create, update };
+const remove: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof programIdSchema>;
+  await programService.remove(params.id);
+  res.status(204).end();
+};
+export const programController = { list, getById, create, update, remove };

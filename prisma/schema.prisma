@@ -30,6 +30,12 @@ model User {
   student             Student?
   sessions            UserSession[]
 
+  createdIntakes          Intake[]                  @relation("IntakeCreator")
+  applicationReviews      ApplicationReview[]       @relation("ApplicationReviewer")
+  createdSelectionBatches AdmissionSelectionBatch[] @relation("SelectionBatchCreator")
+  admissionApprovals      AdmissionApproval[]       @relation("AdmissionApprover")
+  applicationActivities   ApplicationActivity[]     @relation("ApplicationActivityActor")
+
   @@index([role, isActive])
   @@map("users")
 }
@@ -83,6 +89,8 @@ model Student {
   submissions    AssignmentSubmission[]
   enrollments    Enrollment[]
   user           User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  applicationId  String?                @unique @map("application_id") @db.VarChar(36)
+  application    Application?           @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@map("student")
@@ -99,6 +107,8 @@ model Program {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   courses     Course[]
+
+  intakePrograms IntakeProgram[]
 
   @@map("programs")
 }
@@ -353,4 +363,275 @@ enum SubmissionStatus {
   CHANGES_REQUESTED
   APPROVED
   PUBLISHED
+}
+
+model Intake {
+  id                  String       @id @default(uuid()) @db.VarChar(36)
+  name                String       @db.VarChar(120)
+  code                String       @unique @db.VarChar(40)
+  description         String?      @db.Text
+  applicationOpensAt  DateTime?    @map("application_opens_at")
+  applicationClosesAt DateTime?    @map("application_closes_at")
+  status              IntakeStatus @default(DRAFT)
+  publishedAt         DateTime?    @map("published_at")
+  createdById         String       @map("created_by_id")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  createdBy User                      @relation("IntakeCreator", fields: [createdById], references: [id])
+  programs  IntakeProgram[]
+  batches   AdmissionSelectionBatch[]
+
+  @@index([status, applicationOpensAt, applicationClosesAt])
+  @@map("intakes")
+}
+
+model IntakeProgram {
+  id             String   @id @default(uuid()) @db.VarChar(36)
+  intakeId       String   @map("intake_id") @db.VarChar(36)
+  programId      String   @map("program_id")
+  availableSlots Int?     @map("available_slots")
+  isOpen         Boolean  @default(true) @map("is_open")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  intake       Intake        @relation(fields: [intakeId], references: [id], onDelete: Cascade)
+  program      Program       @relation(fields: [programId], references: [id])
+  applications Application[]
+
+  @@unique([intakeId, programId])
+  @@index([programId])
+  @@map("intake_programs")
+}
+
+model Application {
+  id              String @id @default(uuid()) @db.VarChar(36)
+  reference       String @unique @db.VarChar(40)
+  intakeProgramId String @map("intake_program_id") @db.VarChar(36)
+
+  firstName            String  @map("first_name") @db.VarChar(100)
+  middleName           String? @map("middle_name") @db.VarChar(100)
+  surname              String  @db.VarChar(100)
+  gender               String? @db.VarChar(30)
+  age                  Int?
+  maritalStatus        String? @map("marital_status") @db.VarChar(40)
+  phone                String  @db.VarChar(30)
+  email                String  @db.VarChar(254)
+  qualification        String? @db.VarChar(180)
+  residentialAddress   String? @map("residential_address") @db.Text
+  permanentAddress     String? @map("permanent_address") @db.Text
+  village              String? @db.VarChar(120)
+  traditionalAuthority String? @map("traditional_authority") @db.VarChar(120)
+  district             String? @db.VarChar(100)
+  country              String? @db.VarChar(100)
+  piccStatus           String? @map("picc_status") @db.VarChar(80)
+  serviceGroup         String? @map("service_group") @db.VarChar(120)
+  denomination         String? @db.VarChar(120)
+  learningMode         String? @map("learning_mode") @db.VarChar(60)
+
+  status      ApplicationStatus @default(SUBMITTED)
+  submittedAt DateTime          @default(now()) @map("submitted_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  intakeProgram IntakeProgram             @relation(fields: [intakeProgramId], references: [id])
+  documents     ApplicationDocument[]
+  reviews       ApplicationReview[]
+  selections    AdmissionSelection[]
+  activities    ApplicationActivity[]
+  notifications ApplicationNotification[]
+  student       Student?
+
+  @@index([status, submittedAt])
+  @@index([email])
+  @@index([intakeProgramId, status])
+  @@map("applications")
+}
+
+model ApplicationDocument {
+  id            String                  @id @default(uuid()) @db.VarChar(36)
+  applicationId String                  @map("application_id") @db.VarChar(36)
+  documentType  ApplicationDocumentType @map("document_type")
+  originalName  String                  @map("original_name") @db.VarChar(255)
+  storageKey    String                  @unique @map("storage_key") @db.VarChar(500)
+  mimeType      String                  @map("mime_type") @db.VarChar(120)
+  fileSize      Int                     @map("file_size")
+  uploadedAt    DateTime                @default(now()) @map("uploaded_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, documentType])
+  @@map("application_documents")
+}
+
+model ApplicationReview {
+  id            String                    @id @default(uuid()) @db.VarChar(36)
+  applicationId String                    @map("application_id") @db.VarChar(36)
+  reviewerId    String                    @map("reviewer_id")
+  decision      ApplicationReviewDecision
+  comments      String?                   @db.Text
+  reviewedAt    DateTime                  @default(now()) @map("reviewed_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  reviewer    User        @relation("ApplicationReviewer", fields: [reviewerId], references: [id])
+
+  @@index([applicationId, reviewedAt])
+  @@index([reviewerId])
+  @@map("application_reviews")
+}
+
+model AdmissionSelectionBatch {
+  id          String               @id @default(uuid()) @db.VarChar(36)
+  name        String               @db.VarChar(150)
+  intakeId    String               @map("intake_id") @db.VarChar(36)
+  status      AdmissionBatchStatus @default(DRAFT)
+  createdById String               @map("created_by_id")
+  submittedAt DateTime?            @map("submitted_at")
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+
+  intake     Intake               @relation(fields: [intakeId], references: [id])
+  createdBy  User                 @relation("SelectionBatchCreator", fields: [createdById], references: [id])
+  selections AdmissionSelection[]
+  approvals  AdmissionApproval[]
+
+  @@index([intakeId, status])
+  @@map("admission_selection_batches")
+}
+
+model AdmissionSelection {
+  id            String                     @id @default(uuid()) @db.VarChar(36)
+  batchId       String                     @map("batch_id") @db.VarChar(36)
+  applicationId String                     @map("application_id") @db.VarChar(36)
+  decision      AdmissionSelectionDecision @default(SELECTED)
+  remarks       String?                    @db.Text
+  createdAt     DateTime                   @default(now()) @map("created_at")
+
+  batch       AdmissionSelectionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  application Application             @relation(fields: [applicationId], references: [id])
+
+  @@unique([batchId, applicationId])
+  @@index([applicationId])
+  @@map("admission_selections")
+}
+
+model AdmissionApproval {
+  id         String                    @id @default(uuid()) @db.VarChar(36)
+  batchId    String                    @map("batch_id") @db.VarChar(36)
+  approverId String                    @map("approver_id")
+  decision   AdmissionApprovalDecision
+  comments   String?                   @db.Text
+  decidedAt  DateTime                  @default(now()) @map("decided_at")
+
+  batch    AdmissionSelectionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  approver User                    @relation("AdmissionApprover", fields: [approverId], references: [id])
+
+  @@index([batchId, decidedAt])
+  @@index([approverId])
+  @@map("admission_approvals")
+}
+
+model ApplicationActivity {
+  id             String   @id @default(uuid()) @db.VarChar(36)
+  applicationId  String   @map("application_id") @db.VarChar(36)
+  actorId        String?  @map("actor_id")
+  action         String   @db.VarChar(100)
+  previousStatus String?  @map("previous_status") @db.VarChar(60)
+  newStatus      String?  @map("new_status") @db.VarChar(60)
+  notes          String?  @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actor       User?       @relation("ApplicationActivityActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([applicationId, createdAt])
+  @@map("application_activities")
+}
+
+model ApplicationNotification {
+  id               String                      @id @default(uuid()) @db.VarChar(36)
+  applicationId    String                      @map("application_id") @db.VarChar(36)
+  recipientEmail   String                      @map("recipient_email") @db.VarChar(254)
+  notificationType ApplicationNotificationType @map("notification_type")
+  status           NotificationStatus          @default(PENDING)
+  attempts         Int                         @default(0)
+  failureReason    String?                     @map("failure_reason") @db.Text
+  sentAt           DateTime?                   @map("sent_at")
+  createdAt        DateTime                    @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([applicationId])
+  @@map("application_notifications")
+}
+
+enum IntakeStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+  ARCHIVED
+}
+
+enum ApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  RETURNED_FOR_CORRECTION
+  VERIFIED
+  NOT_QUALIFIED
+  SELECTED
+  AWAITING_APPROVAL
+  APPROVED
+  ADMITTED
+  REJECTED
+  WITHDRAWN
+  READY_FOR_ENROLMENT
+  ENROLLED
+}
+
+enum ApplicationDocumentType {
+  NATIONAL_ID
+  ACADEMIC_CERTIFICATE
+  ACADEMIC_TRANSCRIPT
+  PASSPORT_PHOTO
+  OTHER
+}
+
+enum ApplicationReviewDecision {
+  VERIFIED
+  RETURNED_FOR_CORRECTION
+  NOT_QUALIFIED
+}
+
+enum AdmissionBatchStatus {
+  DRAFT
+  SUBMITTED_FOR_APPROVAL
+  APPROVED
+  RETURNED
+  REJECTED
+  FINALIZED
+}
+
+enum AdmissionSelectionDecision {
+  SELECTED
+  NOT_SELECTED
+  WAITLISTED
+}
+
+enum AdmissionApprovalDecision {
+  APPROVED
+  RETURNED
+  REJECTED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum ApplicationNotificationType {
+  APPLICATION_RECEIVED
+  APPLICATION_RETURNED
+  APPLICATION_APPROVED
+  APPLICATION_REJECTED
+  ADMISSION_CONFIRMED
 }

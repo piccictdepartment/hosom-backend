@@ -947,4 +947,102 @@ export const admissionService = {
       };
     });
   },
+
+  // --------------------------------------------------
+  // SECRETARIAT ENROLMENT
+  // Enrols one or more admitted applications into the intake.
+  // --------------------------------------------------
+
+  async enrolApplications(applicationIds: string[], actorId: string) {
+    const uniqueIds = [...new Set(applicationIds)];
+
+    return admissionRepository.transaction(async (tx) => {
+      const applications = await tx.application.findMany({
+        where: {
+          id: {
+            in: uniqueIds,
+          },
+        },
+        include: {
+          student: true,
+        },
+      });
+
+      if (applications.length !== uniqueIds.length) {
+        const foundIds = new Set(applications.map((item) => item.id));
+        const missingId = uniqueIds.find((id) => !foundIds.has(id));
+        throw new AppError(
+          404,
+          "APPLICATION_NOT_FOUND",
+          `Application ${missingId} was not found`,
+        );
+      }
+
+      const enrolled: Array<{
+        applicationId: string;
+        studentId: string;
+        studentNumber: string;
+      }> = [];
+
+      for (const application of applications) {
+        if (
+          application.status !== "ADMITTED" &&
+          application.status !== "READY_FOR_ENROLMENT"
+        ) {
+          throw new AppError(
+            400,
+            "APPLICATION_NOT_ELIGIBLE_FOR_ENROLMENT",
+            `Application ${application.reference} cannot be enrolled because its status is ${application.status}`,
+          );
+        }
+
+        if (!application.student) {
+          throw new AppError(
+            400,
+            "STUDENT_RECORD_MISSING",
+            `Application ${application.reference} has no student record. Finalise admissions first.`,
+          );
+        }
+
+        await tx.application.update({
+          where: {
+            id: application.id,
+          },
+          data: {
+            status: "ENROLLED",
+          },
+        });
+
+        await tx.applicationActivity.create({
+          data: {
+            application: {
+              connect: {
+                id: application.id,
+              },
+            },
+            actor: {
+              connect: {
+                id: actorId,
+              },
+            },
+            action: "APPLICATION_ENROLLED",
+            previousStatus: application.status,
+            newStatus: "ENROLLED",
+            notes: "Student enrolled by Secretariat",
+          },
+        });
+
+        enrolled.push({
+          applicationId: application.id,
+          studentId: application.student.id,
+          studentNumber: application.student.studentNumber ?? "",
+        });
+      }
+
+      return {
+        enrolledCount: enrolled.length,
+        applications: enrolled,
+      };
+    });
+  },
 };

@@ -127,6 +127,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
     });
   },
@@ -236,6 +243,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
       orderBy: {
         submittedAt: "desc",
@@ -297,6 +311,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
     });
   },

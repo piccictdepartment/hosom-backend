@@ -24,6 +24,7 @@ import {
   submitSelectionBatchSchema,
   approveSelectionBatchSchema,
   trackApplicationSchema,
+  enrolApplicationsSchema,
 } from "./admission.validation.js";
 
 import type { Role } from "../../generated/prisma/client.js";
@@ -195,6 +196,14 @@ router.post(
   authorize(SECRETARIAT),
   validate(getSelectionBatchSchema),
   admissionController.finaliseAdmissions,
+);
+
+router.post(
+  "/enrol",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(enrolApplicationsSchema),
+  admissionController.enrolApplications,
 );
 
 export default router;

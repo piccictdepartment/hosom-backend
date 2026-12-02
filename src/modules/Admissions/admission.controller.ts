@@ -22,6 +22,7 @@ import type {
   submitSelectionBatchSchema,
   approveSelectionBatchSchema,
   trackApplicationSchema,
+  enrolApplicationsSchema,
 } from "./admission.validation.js";
 
 // --------------------------------------------------
@@ -251,6 +252,20 @@ const finaliseAdmissions: RequestHandler = async (_req, res) => {
   );
 };
 
+const enrolApplications: RequestHandler = async (req, res) => {
+  const { body } = res.locals.validated as z.infer<
+    typeof enrolApplicationsSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.enrolApplications(
+      body.applicationIds,
+      req.user!.id,
+    ),
+  );
+};
+
 export const admissionController = {
   createIntake,
   listIntakes,
@@ -270,4 +285,5 @@ export const admissionController = {
   submitSelectionBatch,
   approveSelectionBatch,
   finaliseAdmissions,
+  enrolApplications,
 };

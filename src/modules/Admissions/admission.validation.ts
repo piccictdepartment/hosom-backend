@@ -220,6 +220,12 @@ export const trackApplicationSchema = z.object({
   }),
 });
 
+export const enrolApplicationsSchema = z.object({
+  body: z.object({
+    applicationIds: z.array(uuid).min(1),
+  }),
+});
+
 export type CreateIntakeInput = z.infer<typeof createIntakeSchema>["body"];
 export type UpdateIntakeInput = z.infer<typeof updateIntakeSchema>["body"];
 export type SubmitApplicationInput = z.infer<typeof submitApplicationSchema>["body"];

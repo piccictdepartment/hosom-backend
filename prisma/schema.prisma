@@ -31,6 +31,8 @@ model User {
   sessions            UserSession[]
 
   createdIntakes          Intake[]                  @relation("IntakeCreator")
+  createdHopPrograms      HopProgram[]              @relation("HopProgramCreator")
+  createdHopCourses       HopCourse[]               @relation("HopCourseCreator")
   applicationReviews      ApplicationReview[]       @relation("ApplicationReviewer")
   createdSelectionBatches AdmissionSelectionBatch[] @relation("SelectionBatchCreator")
   admissionApprovals      AdmissionApproval[]       @relation("AdmissionApprover")
@@ -107,8 +109,7 @@ model Program {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   courses     Course[]
-
-  intakePrograms IntakeProgram[]
+  hopPrograms HopProgram[] @relation("ProgramReference")
 
   @@map("programs")
 }
@@ -147,6 +148,7 @@ model Course {
   program          Program?           @relation(fields: [programId], references: [id], onDelete: SetNull)
   enrollments      Enrollment[]
   materials        LearningMaterial[]
+  hopCourses       HopCourse[]        @relation("CourseReference")
 
   @@index([programId, status], map: "courses_program_status_idx")
   @@index([academicPeriodId], map: "courses_academic_period_id_fkey")
@@ -386,6 +388,50 @@ model Intake {
   @@map("intakes")
 }
 
+model HopProgram {
+  id                 String   @id @default(uuid())
+  code               String   @unique @db.VarChar(30)
+  name               String   @db.VarChar(150)
+  awardType          String   @map("award_type") @db.VarChar(50)
+  duration           String?  @db.VarChar(50)
+  description        String?  @db.Text
+  isActive           Boolean  @default(true) @map("is_active")
+  referenceProgramId String?  @map("reference_program_id")
+  createdById        String?  @map("created_by_id")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  referenceProgram Program?        @relation("ProgramReference", fields: [referenceProgramId], references: [id], onDelete: SetNull)
+  createdBy        User?           @relation("HopProgramCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  courses          HopCourse[]
+  intakePrograms   IntakeProgram[]
+
+  @@index([referenceProgramId], map: "hop_programs_reference_program_id_idx")
+  @@map("hop_programs")
+}
+
+model HopCourse {
+  id                String       @id @default(uuid()) @db.VarChar(36)
+  code              String       @unique @db.VarChar(30)
+  title             String       @db.VarChar(180)
+  description       String?      @db.Text
+  credits           Int          @default(3)
+  status            CourseStatus @default(ACTIVE)
+  hopProgramId      String?      @map("hop_program_id")
+  referenceCourseId String?      @map("reference_course_id")
+  createdById       String?      @map("created_by_id")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  hopProgram      HopProgram? @relation(fields: [hopProgramId], references: [id], onDelete: SetNull)
+  referenceCourse Course?     @relation("CourseReference", fields: [referenceCourseId], references: [id], onDelete: SetNull)
+  createdBy       User?       @relation("HopCourseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([hopProgramId, status], map: "hop_courses_program_status_idx")
+  @@index([referenceCourseId], map: "hop_courses_reference_course_id_idx")
+  @@map("hop_courses")
+}
+
 model IntakeProgram {
   id             String   @id @default(uuid()) @db.VarChar(36)
   intakeId       String   @map("intake_id") @db.VarChar(36)
@@ -395,7 +441,7 @@ model IntakeProgram {
   createdAt      DateTime @default(now()) @map("created_at")
 
   intake       Intake        @relation(fields: [intakeId], references: [id], onDelete: Cascade)
-  program      Program       @relation(fields: [programId], references: [id])
+  program      HopProgram    @relation(fields: [programId], references: [id])
   applications Application[]
 
   @@unique([intakeId, programId])

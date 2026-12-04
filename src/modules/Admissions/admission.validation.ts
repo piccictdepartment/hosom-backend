@@ -220,6 +220,28 @@ export const trackApplicationSchema = z.object({
   }),
 });
 
+export const enrolApplicationsSchema = z.object({
+  body: z.object({
+    applicationIds: z.array(uuid).min(1),
+  }),
+});
+
+export const uploadApplicationDocumentSchema = z.object({
+  params: z.object({ applicationId: uuid }),
+  body: z.object({
+    documentType: z.enum(applicationDocumentTypeEnum),
+    reference: z.string().trim().min(5).max(40),
+    email: z.email().trim().max(254),
+  }),
+});
+
+export const applicationDocumentParamSchema = z.object({
+  params: z.object({
+    applicationId: uuid,
+    documentId: uuid,
+  }),
+});
+
 export type CreateIntakeInput = z.infer<typeof createIntakeSchema>["body"];
 export type UpdateIntakeInput = z.infer<typeof updateIntakeSchema>["body"];
 export type SubmitApplicationInput = z.infer<typeof submitApplicationSchema>["body"];

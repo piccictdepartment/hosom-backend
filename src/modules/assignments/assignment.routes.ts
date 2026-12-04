@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { uploadSingleFile } from "../../middleware/upload.js";
 import { validate } from "../../middleware/validate.js";
 import { assignmentController } from "./assignment.controller.js";
 import {
@@ -83,6 +84,14 @@ assignmentRouter.patch(
   assignmentController.updateStatus,
 );
 
+assignmentRouter.post(
+  "/:id/attachment",
+  authorize(...assignmentManagers),
+  uploadSingleFile("file"),
+  validate(getAssignmentSchema),
+  assignmentController.uploadAttachment,
+);
+
 assignmentRouter.delete(
   "/:id",
   authorize(...assignmentManagers),
@@ -96,6 +105,14 @@ assignmentRouter.post(
   authorize("STUDENT"),
   validate(submitAssignmentSchema),
   assignmentController.submit,
+);
+
+assignmentRouter.post(
+  "/:id/submissions/file",
+  authorize("STUDENT"),
+  uploadSingleFile("file"),
+  validate(getAssignmentSchema),
+  assignmentController.submitWithFile,
 );
 
 assignmentRouter.get(

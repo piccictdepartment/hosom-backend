@@ -24,6 +24,8 @@ const schema = z.object({
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   JWT_EXPIRES: z.string().default("7d"),
   SESSION_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60 * 1000),
+  UPLOAD_DIR: z.string().min(1).default("uploads"),
+  UPLOAD_MAX_FILE_SIZE_BYTES: z.coerce.number().int().positive().max(100 * 1024 * 1024).default(10 * 1024 * 1024),
 });
 
 const result = schema.safeParse(process.env);

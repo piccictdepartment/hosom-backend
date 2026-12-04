@@ -14,6 +14,7 @@ import {
   courseAssignmentRouter,
   submissionRouter,
 } from "../modules/assignments/assignment.routes.js";
+import { uploadRouter } from "../modules/uploads/upload.routes.js";
 
 export const apiRouter = Router();
 apiRouter.use("/auth", authRouter);
@@ -30,3 +31,4 @@ apiRouter.use("/submissions", submissionRouter);
 apiRouter.use("/courses/:courseId", courseMaterialRouter);
 apiRouter.use("/courses/:courseId", courseAssignmentRouter);
 apiRouter.use("/admissions", admissionRouter);
+apiRouter.use("/uploads", uploadRouter);

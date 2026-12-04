@@ -2,6 +2,7 @@
 import type { RequestHandler } from "express";
 import type { z } from "zod";
 
+import { AppError } from "../../core/errors/AppError.js";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
 import { admissionService } from "./admission.service.js";
 
@@ -23,6 +24,8 @@ import type {
   approveSelectionBatchSchema,
   trackApplicationSchema,
   enrolApplicationsSchema,
+  uploadApplicationDocumentSchema,
+  applicationDocumentParamSchema,
 } from "./admission.validation.js";
 
 // --------------------------------------------------
@@ -266,6 +269,64 @@ const enrolApplications: RequestHandler = async (req, res) => {
   );
 };
 
+const uploadApplicationDocument: RequestHandler = async (req, res) => {
+  if (!req.file) {
+    throw new AppError(400, "FILE_REQUIRED", "A document file must be provided in the 'file' field");
+  }
+  const { params, body } = res.locals.validated as z.infer<
+    typeof uploadApplicationDocumentSchema
+  >;
+
+  const result = await admissionService.uploadApplicationDocument(
+    params.applicationId,
+    body,
+    req.file,
+  );
+  sendSuccess(res, result, 201);
+};
+
+const listApplicationDocuments: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<
+    typeof getApplicationSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.listApplicationDocuments(params.applicationId),
+  );
+};
+
+const downloadApplicationDocument: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<
+    typeof applicationDocumentParamSchema
+  >;
+
+  const { document, fullPath } = await admissionService.getApplicationDocumentFile(
+    params.applicationId,
+    params.documentId,
+  );
+  res.setHeader("Content-Type", document.mimeType);
+  res.setHeader(
+    "Content-Disposition",
+    `inline; filename="${encodeURIComponent(document.originalName)}"`,
+  );
+  res.sendFile(fullPath);
+};
+
+const deleteApplicationDocument: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<
+    typeof applicationDocumentParamSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.deleteApplicationDocument(
+      params.applicationId,
+      params.documentId,
+    ),
+  );
+};
+
 export const admissionController = {
   createIntake,
   listIntakes,
@@ -286,4 +347,8 @@ export const admissionController = {
   approveSelectionBatch,
   finaliseAdmissions,
   enrolApplications,
+  uploadApplicationDocument,
+  listApplicationDocuments,
+  downloadApplicationDocument,
+  deleteApplicationDocument,
 };

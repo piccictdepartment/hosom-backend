@@ -3,6 +3,7 @@ import { Router } from "express";
 
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { uploadDocumentFile } from "../../middleware/upload.js";
 import { validate } from "../../middleware/validate.js";
 
 import { admissionController } from "./admission.controller.js";
@@ -25,6 +26,8 @@ import {
   approveSelectionBatchSchema,
   trackApplicationSchema,
   enrolApplicationsSchema,
+  uploadApplicationDocumentSchema,
+  applicationDocumentParamSchema,
 } from "./admission.validation.js";
 
 import type { Role } from "../../generated/prisma/client.js";
@@ -54,6 +57,13 @@ router.post(
   "/applications/track",
   validate(trackApplicationSchema),
   admissionController.trackApplication,
+);
+
+router.post(
+  "/applications/:applicationId/documents",
+  uploadDocumentFile("file"),
+  validate(uploadApplicationDocumentSchema),
+  admissionController.uploadApplicationDocument,
 );
 
 // --------------------------------------------------
@@ -119,6 +129,30 @@ router.get(
   authorize(SECRETARIAT),
   validate(getApplicationSchema),
   admissionController.getApplication,
+);
+
+router.get(
+  "/applications/:applicationId/documents",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(getApplicationSchema),
+  admissionController.listApplicationDocuments,
+);
+
+router.get(
+  "/applications/:applicationId/documents/:documentId/download",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(applicationDocumentParamSchema),
+  admissionController.downloadApplicationDocument,
+);
+
+router.delete(
+  "/applications/:applicationId/documents/:documentId",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(applicationDocumentParamSchema),
+  admissionController.deleteApplicationDocument,
 );
 
 router.patch(

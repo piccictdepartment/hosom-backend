@@ -1,0 +1,60 @@
+import type { RequestHandler } from "express";
+import multer from "multer";
+import { env } from "../config/env.js";
+import { AppError } from "../core/errors/AppError.js";
+
+export const DOCUMENT_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]);
+
+export const GENERAL_UPLOAD_MIME_TYPES = new Set([
+  ...DOCUMENT_MIME_TYPES,
+  "text/plain",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "audio/mpeg",
+  "video/mp4",
+]);
+
+function createMulterUpload(allowedMimeTypes: Set<string>) {
+  return multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: env.UPLOAD_MAX_FILE_SIZE_BYTES,
+      files: 1,
+    },
+    fileFilter: (_req, file, callback) => {
+      if (!allowedMimeTypes.has(file.mimetype)) {
+        callback(
+          new AppError(
+            400,
+            "UNSUPPORTED_FILE_TYPE",
+            `File type '${file.mimetype}' is not allowed`,
+          ),
+        );
+        return;
+      }
+      callback(null, true);
+    },
+  });
+}
+
+const generalUploader = createMulterUpload(GENERAL_UPLOAD_MIME_TYPES);
+const documentUploader = createMulterUpload(DOCUMENT_MIME_TYPES);
+
+/** Middleware for uploading a single general/course/assignment file under `fieldName`. */
+export function uploadSingleFile(fieldName = "file"): RequestHandler {
+  return generalUploader.single(fieldName);
+}
+
+/** Middleware for uploading a single document or image (e.g., admissions documents). */
+export function uploadDocumentFile(fieldName = "file"): RequestHandler {
+  return documentUploader.single(fieldName);
+}

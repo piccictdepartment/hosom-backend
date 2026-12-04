@@ -6,12 +6,14 @@ import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
 
 import type {
+  ApplicationDocumentType,
   ApplicationStatus,
   AdmissionBatchStatus,
   AdmissionSelectionDecision,
   AdmissionApprovalDecision,
   IntakeStatus,
 } from "../../generated/prisma/client.js";
+import { localStorageService } from "../../integrations/storage/localStorage.service.js";
 
 import type {
   CreateIntakeInput,
@@ -1044,5 +1046,97 @@ export const admissionService = {
         applications: enrolled,
       };
     });
+  },
+
+  async uploadApplicationDocument(
+    applicationId: string,
+    input: {
+      documentType: ApplicationDocumentType;
+      reference: string;
+      email: string;
+    },
+    file: Express.Multer.File,
+  ) {
+    const application = await prisma.application.findUnique({
+      where: { id: applicationId },
+    });
+
+    if (!application) {
+      throw new AppError(404, "APPLICATION_NOT_FOUND", "Application not found");
+    }
+
+    const normalizedEmail = input.email.trim().toLowerCase();
+    if (
+      application.reference !== input.reference.trim().toUpperCase() ||
+      application.email !== normalizedEmail
+    ) {
+      throw new AppError(
+        403,
+        "APPLICATION_VERIFICATION_FAILED",
+        "Application reference and email do not match",
+      );
+    }
+
+    const stored = await localStorageService.saveFile(file, "admissions");
+
+    const document = await admissionRepository.createApplicationDocument({
+      application: { connect: { id: application.id } },
+      documentType: input.documentType,
+      originalName: stored.fileName,
+      storageKey: stored.storageKey,
+      mimeType: stored.mimeType,
+      fileSize: stored.fileSize,
+    });
+
+    await admissionRepository.createApplicationActivity({
+      applicationId: application.id,
+      action: "DOCUMENT_UPLOADED",
+      notes: `Uploaded ${input.documentType} (${stored.fileName})`,
+    });
+
+    return {
+      ...document,
+      downloadUrl: `/api/admissions/applications/${application.id}/documents/${document.id}/download`,
+    };
+  },
+
+  async listApplicationDocuments(applicationId: string) {
+    const application = await prisma.application.findUnique({
+      where: { id: applicationId },
+      select: { id: true },
+    });
+    if (!application) {
+      throw new AppError(404, "APPLICATION_NOT_FOUND", "Application not found");
+    }
+    const documents = await admissionRepository.listApplicationDocuments(applicationId);
+    return documents.map((doc) => ({
+      ...doc,
+      downloadUrl: `/api/admissions/applications/${applicationId}/documents/${doc.id}/download`,
+    }));
+  },
+
+  async getApplicationDocumentFile(applicationId: string, documentId: string) {
+    const doc = await admissionRepository.findApplicationDocument(applicationId, documentId);
+    if (!doc) {
+      throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
+    }
+    const fullPath = await localStorageService.getReadableFilePath(doc.storageKey);
+    return { document: doc, fullPath };
+  },
+
+  async deleteApplicationDocument(applicationId: string, documentId: string) {
+    const doc = await admissionRepository.findApplicationDocument(applicationId, documentId);
+    if (!doc) {
+      throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
+    }
+    await admissionRepository.deleteApplicationDocument(doc.id);
+    try {
+      await localStorageService.deleteFile(doc.storageKey);
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === "FILE_NOT_FOUND")) {
+        throw error;
+      }
+    }
+    return { deleted: true, documentId: doc.id };
   },
 };

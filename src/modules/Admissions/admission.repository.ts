@@ -343,6 +343,18 @@ export const admissionRepository = {
     });
   },
 
+  findApplicationDocument(applicationId: string, documentId: string) {
+    return prisma.applicationDocument.findFirst({
+      where: { id: documentId, applicationId },
+    });
+  },
+
+  deleteApplicationDocument(documentId: string) {
+    return prisma.applicationDocument.delete({
+      where: { id: documentId },
+    });
+  },
+
   // --------------------------------------------------
   // APPLICATION REVIEWS
   // --------------------------------------------------

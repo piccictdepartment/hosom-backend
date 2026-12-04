@@ -1,0 +1,590 @@
+
+import { randomBytes } from "node:crypto";
+import { prisma } from "../../config/database.js";
+import { AppError } from "../../core/errors/AppError.js";
+import type { z } from "zod";
+import type {
+  createFeePaymentSchema,
+  createFeeStructureSchema,
+  listFeeAccountsSchema,
+  listFeePaymentsSchema,
+  listFeeStructuresSchema,
+  updateFeeStructureSchema,
+} from "./fee.validation.js";
+
+export const feeService = {
+  async listAcademicPeriods() {
+    return prisma.academicPeriod.findMany({
+      select: {
+        id: true,
+        name: true,
+        academicYear: true,
+        semester: true,
+        startDate: true,
+        endDate: true,
+        isCurrent: true,
+      },
+      orderBy: [
+        { isCurrent: "desc" },
+        { startDate: "desc" },
+      ],
+    });
+  },
+
+  async list(query: z.infer<typeof listFeeStructuresSchema>["query"]) {
+    return prisma.feeStructure.findMany({
+      where: {
+        ...(query.academicPeriodId
+          ? { academicPeriodId: query.academicPeriodId }
+          : {}),
+        ...(query.programId ? { programId: query.programId } : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.search
+          ? {
+              OR: [
+                { name: { contains: query.search } },
+                { description: { contains: query.search } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        academicPeriod: true,
+        program: true,
+        _count: {
+          select: { accounts: true },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  },
+
+  async listAccounts(query: z.infer<typeof listFeeAccountsSchema>["query"]) {
+    return prisma.studentFeeAccount.findMany({
+      where: {
+        ...(query.feeStructureId
+          ? { feeStructureId: query.feeStructureId }
+          : {}),
+        ...(query.studentId ? { studentId: query.studentId } : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.search
+          ? {
+              OR: [
+                {
+                  student: {
+                    studentNumber: { contains: query.search },
+                  },
+                },
+                {
+                  student: {
+                    user: {
+                      OR: [
+                        { firstName: { contains: query.search } },
+                        { middleName: { contains: query.search } },
+                        { surname: { contains: query.search } },
+                        { email: { contains: query.search } },
+                      ],
+                    },
+                  },
+                },
+                {
+                  feeStructure: {
+                    name: { contains: query.search },
+                  },
+                },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        student: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                firstName: true,
+                middleName: true,
+                surname: true,
+                email: true,
+                phone: true,
+              },
+            },
+          },
+        },
+        feeStructure: {
+          include: {
+            academicPeriod: true,
+            program: true,
+          },
+        },
+        payments: {
+          include: {
+            receipt: true,
+          },
+          orderBy: { paidAt: "desc" },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  },
+
+  async listPayments(
+    query: z.infer<typeof listFeePaymentsSchema>["query"],
+  ) {
+    return prisma.feePayment.findMany({
+      where: {
+        ...(query.studentFeeAccountId
+          ? { studentFeeAccountId: query.studentFeeAccountId }
+          : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.method ? { method: query.method } : {}),
+      },
+      include: {
+        studentFeeAccount: {
+          include: {
+            student: {
+              include: {
+                user: {
+                  select: {
+                    firstName: true,
+                    middleName: true,
+                    surname: true,
+                    email: true,
+                  },
+                },
+              },
+            },
+            feeStructure: true,
+          },
+        },
+        recordedBy: {
+          select: {
+            id: true,
+            firstName: true,
+            surname: true,
+          },
+        },
+        receipt: {
+          include: {
+            issuedBy: {
+              select: {
+                id: true,
+                firstName: true,
+                surname: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { paidAt: "desc" },
+    });
+  },
+
+  async getById(id: string) {
+    const feeStructure = await prisma.feeStructure.findUnique({
+      where: { id },
+      include: {
+        academicPeriod: true,
+        program: true,
+        _count: {
+          select: { accounts: true },
+        },
+      },
+    });
+
+    if (!feeStructure) {
+      throw new AppError(
+        404,
+        "FEE_STRUCTURE_NOT_FOUND",
+        "Fee structure not found",
+      );
+    }
+
+    return feeStructure;
+  },
+
+  async create(input: z.infer<typeof createFeeStructureSchema>["body"]) {
+    const academicPeriod = await prisma.academicPeriod.findUnique({
+      where: { id: input.academicPeriodId },
+      select: { id: true },
+    });
+
+    if (!academicPeriod) {
+      throw new AppError(
+        404,
+        "ACADEMIC_PERIOD_NOT_FOUND",
+        "Academic period not found",
+      );
+    }
+
+    if (input.programId) {
+      const program = await prisma.program.findUnique({
+        where: { id: input.programId },
+        select: { id: true },
+      });
+
+      if (!program) {
+        throw new AppError(404, "PROGRAM_NOT_FOUND", "Programme not found");
+      }
+    }
+
+    return prisma.feeStructure.create({
+      data: {
+        name: input.name,
+        description: input.description,
+        amount: input.amount,
+        academicPeriodId: input.academicPeriodId,
+        programId: input.programId,
+        dueDate: input.dueDate,
+        status: input.status,
+      },
+      include: {
+        academicPeriod: true,
+        program: true,
+      },
+    });
+  },
+
+  async update(
+    id: string,
+    input: z.infer<typeof updateFeeStructureSchema>["body"],
+  ) {
+    const existing = await prisma.feeStructure.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      throw new AppError(
+        404,
+        "FEE_STRUCTURE_NOT_FOUND",
+        "Fee structure not found",
+      );
+    }
+
+    if (input.academicPeriodId) {
+      const academicPeriod = await prisma.academicPeriod.findUnique({
+        where: { id: input.academicPeriodId },
+        select: { id: true },
+      });
+
+      if (!academicPeriod) {
+        throw new AppError(
+          404,
+          "ACADEMIC_PERIOD_NOT_FOUND",
+          "Academic period not found",
+        );
+      }
+    }
+
+    if (input.programId) {
+      const program = await prisma.program.findUnique({
+        where: { id: input.programId },
+        select: { id: true },
+      });
+
+      if (!program) {
+        throw new AppError(404, "PROGRAM_NOT_FOUND", "Programme not found");
+      }
+    }
+
+    return prisma.feeStructure.update({
+      where: { id },
+      data: input,
+      include: {
+        academicPeriod: true,
+        program: true,
+      },
+    });
+  },
+
+  async generateAccounts(id: string) {
+    return prisma.$transaction(async (tx) => {
+      const feeStructure = await tx.feeStructure.findUnique({
+        where: { id },
+        include: {
+          program: true,
+          academicPeriod: true,
+        },
+      });
+
+      if (!feeStructure) {
+        throw new AppError(
+          404,
+          "FEE_STRUCTURE_NOT_FOUND",
+          "Fee structure not found",
+        );
+      }
+
+      if (feeStructure.status !== "ACTIVE") {
+        throw new AppError(
+          400,
+          "FEE_STRUCTURE_INACTIVE",
+          "Accounts cannot be generated for an inactive fee structure",
+        );
+      }
+
+      const students = await tx.student.findMany({
+        where: {
+          status: "ACTIVE",
+          ...(feeStructure.program
+            ? { program: feeStructure.program.name }
+            : {}),
+          enrollments: {
+            some: {
+              status: "ACTIVE",
+              OR: [
+                {
+                  academicPeriodId: feeStructure.academicPeriodId,
+                },
+                {
+                  academicPeriodId: null,
+                  course: {
+                    academicPeriodId: feeStructure.academicPeriodId,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      const studentIds = students.map((student) => student.id);
+
+      if (studentIds.length === 0) {
+        return {
+          feeStructureId: id,
+          eligibleStudents: 0,
+          created: 0,
+          skipped: 0,
+          message: "No eligible students were found for this fee structure.",
+        };
+      }
+
+      const existingAccounts = await tx.studentFeeAccount.findMany({
+        where: {
+          feeStructureId: id,
+          studentId: {
+            in: studentIds,
+          },
+        },
+        select: {
+          studentId: true,
+        },
+      });
+
+      const existingStudentIds = new Set(
+        existingAccounts.map((account) => account.studentId),
+      );
+
+      const newAccounts = studentIds
+        .filter((studentId) => !existingStudentIds.has(studentId))
+        .map((studentId) => ({
+          studentId,
+          feeStructureId: id,
+          amountDue: feeStructure.amount,
+          amountPaid: 0,
+          balance: feeStructure.amount,
+          status: "OPEN" as const,
+        }));
+
+      const result =
+        newAccounts.length > 0
+          ? await tx.studentFeeAccount.createMany({
+              data: newAccounts,
+              skipDuplicates: true,
+            })
+          : { count: 0 };
+
+      return {
+        feeStructureId: id,
+        eligibleStudents: studentIds.length,
+        created: result.count,
+        skipped: studentIds.length - result.count,
+        message: "Fee account generation completed.",
+      };
+    });
+  },
+
+  async recordPayment(
+    accountId: string,
+    input: z.infer<typeof createFeePaymentSchema>["body"],
+    recordedById: string,
+  ) {
+    return prisma.$transaction(async (tx) => {
+      const account = await tx.studentFeeAccount.findUnique({
+        where: { id: accountId },
+        select: {
+          id: true,
+          balance: true,
+          status: true,
+        },
+      });
+
+      if (!account) {
+        throw new AppError(
+          404,
+          "FEE_ACCOUNT_NOT_FOUND",
+          "Student fee account not found",
+        );
+      }
+
+      if (account.status === "CLOSED") {
+        throw new AppError(
+          400,
+          "FEE_ACCOUNT_CLOSED",
+          "Payments cannot be recorded against a closed fee account",
+        );
+      }
+
+      const outstandingBalance = Number(account.balance);
+
+      if (outstandingBalance <= 0) {
+        throw new AppError(
+          400,
+          "NO_OUTSTANDING_BALANCE",
+          "This fee account has no outstanding balance",
+        );
+      }
+
+      if (input.amount > outstandingBalance) {
+        throw new AppError(
+          400,
+          "PAYMENT_EXCEEDS_BALANCE",
+          "Payment amount cannot exceed the outstanding balance",
+          {
+            outstandingBalance,
+            paymentAmount: input.amount,
+          },
+        );
+      }
+
+      const reference = input.reference?.trim() || null;
+
+      if (reference) {
+        const existingReference = await tx.feePayment.findUnique({
+          where: { reference },
+          select: { id: true },
+        });
+
+        if (existingReference) {
+          throw new AppError(
+            409,
+            "PAYMENT_REFERENCE_EXISTS",
+            "This payment reference has already been used",
+          );
+        }
+      }
+
+      const accountUpdate = await tx.studentFeeAccount.updateMany({
+        where: {
+          id: accountId,
+          balance: { gte: input.amount },
+        },
+        data: {
+          amountPaid: { increment: input.amount },
+          balance: { decrement: input.amount },
+        },
+      });
+
+      if (accountUpdate.count !== 1) {
+        throw new AppError(
+          409,
+          "BALANCE_CHANGED",
+          "The fee account balance has changed. Refresh and try again.",
+        );
+      }
+
+      const updatedAccount = await tx.studentFeeAccount.findUniqueOrThrow({
+        where: { id: accountId },
+        select: {
+          balance: true,
+          status: true,
+        },
+      });
+
+      const remainingBalance = Number(updatedAccount.balance);
+
+      await tx.studentFeeAccount.update({
+        where: { id: accountId },
+        data: {
+          status:
+            remainingBalance === 0
+              ? "PAID"
+              : account.status === "OVERDUE"
+                ? "OVERDUE"
+                : "OPEN",
+        },
+      });
+
+      const payment = await tx.feePayment.create({
+        data: {
+          studentFeeAccountId: accountId,
+          amount: input.amount,
+          method: input.method,
+          reference,
+          status: "CONFIRMED",
+          paidAt: input.paidAt ?? new Date(),
+          recordedById,
+          notes: input.notes,
+        },
+      });
+
+      const receiptNumber =
+        `HOSOM-RCP-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`;
+
+      const receipt = await tx.feeReceipt.create({
+        data: {
+          paymentId: payment.id,
+          receiptNumber,
+          issuedById: recordedById,
+        },
+      });
+
+      return {
+        payment,
+        receipt,
+        account: {
+          id: accountId,
+          amountPaid: Number(updatedAccount.balance) === 0
+            ? "Fully paid"
+            : "Partially paid",
+          balance: remainingBalance,
+        },
+      };
+    });
+  },
+
+  async remove(id: string) {
+    const existing = await prisma.feeStructure.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        _count: {
+          select: { accounts: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      throw new AppError(
+        404,
+        "FEE_STRUCTURE_NOT_FOUND",
+        "Fee structure not found",
+      );
+    }
+
+    if (existing._count.accounts > 0) {
+      throw new AppError(
+        409,
+        "FEE_STRUCTURE_IN_USE",
+        "This fee structure has student accounts and cannot be deleted. Deactivate it instead.",
+      );
+    }
+
+    await prisma.feeStructure.delete({ where: { id } });
+  },
+};

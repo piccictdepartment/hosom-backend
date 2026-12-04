@@ -127,6 +127,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
     });
   },
@@ -236,6 +243,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
       orderBy: {
         submittedAt: "desc",
@@ -297,6 +311,13 @@ export const admissionRepository = {
           },
         },
         documents: true,
+        student: {
+          select: {
+            id: true,
+            studentNumber: true,
+            status: true,
+          },
+        },
       },
     });
   },
@@ -319,6 +340,18 @@ export const admissionRepository = {
       orderBy: {
         uploadedAt: "desc",
       },
+    });
+  },
+
+  findApplicationDocument(applicationId: string, documentId: string) {
+    return prisma.applicationDocument.findFirst({
+      where: { id: documentId, applicationId },
+    });
+  },
+
+  deleteApplicationDocument(documentId: string) {
+    return prisma.applicationDocument.delete({
+      where: { id: documentId },
     });
   },
 

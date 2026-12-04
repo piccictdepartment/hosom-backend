@@ -8,3 +8,4 @@ src/generated/
 *.db-*
 *.log
 coverage/
+uploads/

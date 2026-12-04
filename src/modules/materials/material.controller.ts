@@ -1,6 +1,8 @@
 import type { RequestHandler } from "express";
 import type { z } from "zod";
+import { AppError } from "../../core/errors/AppError.js";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
+import { localStorageService } from "../../integrations/storage/localStorage.service.js";
 import { materialService } from "./material.service.js";
 import type {
   courseUnitsParamSchema,
@@ -92,6 +94,22 @@ const listUnits: RequestHandler = async (req, res) => {
   sendSuccess(res, units);
 };
 
+const uploadFile: RequestHandler = async (req, res) => {
+  if (!req.file) {
+    throw new AppError(400, "FILE_REQUIRED", "A file must be provided in the 'file' field");
+  }
+  const { params } = res.locals.validated as z.infer<typeof getMaterialSchema>;
+  const stored = await localStorageService.saveFile(req.file, "materials");
+  const material = await materialService.updateMetadata(req.user!.id, req.user!.role, params.id, {
+    fileName: stored.fileName,
+    mimeType: stored.mimeType,
+    fileSize: stored.fileSize,
+    storageKey: stored.storageKey,
+    url: stored.url,
+  });
+  sendSuccess(res, material);
+};
+
 export const materialController = {
   create,
   createForCourse,
@@ -104,4 +122,5 @@ export const materialController = {
   delete: remove,
   createUnit,
   listUnits,
+  uploadFile,
 };

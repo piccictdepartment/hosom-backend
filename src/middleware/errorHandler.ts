@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
+import multer from "multer";
 import { z } from "zod";
 import { Prisma } from "../generated/prisma/client.js";
 import { AppError } from "../core/errors/AppError.js";
@@ -16,6 +17,14 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next
   let failure = new AppError(500, "INTERNAL_ERROR", "An unexpected error occurred");
   if (error instanceof AppError) {
     failure = error;
+  } else if (error instanceof multer.MulterError) {
+    if (error.code === "LIMIT_FILE_SIZE") {
+      failure = new AppError(413, "FILE_TOO_LARGE", "Uploaded file exceeds the maximum allowed size");
+    } else if (error.code === "LIMIT_UNEXPECTED_FILE") {
+      failure = new AppError(400, "UNEXPECTED_FILE_FIELD", "Unexpected file field in upload request");
+    } else {
+      failure = new AppError(400, "UPLOAD_ERROR", error.message);
+    }
   } else if (error instanceof z.ZodError) {
     failure = new AppError(
       400,

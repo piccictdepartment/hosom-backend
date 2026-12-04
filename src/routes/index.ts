@@ -34,3 +34,4 @@ apiRouter.use("/courses/:courseId", courseMaterialRouter);
 apiRouter.use("/courses/:courseId", courseAssignmentRouter);
 apiRouter.use("/payments", paymentRouter);
 apiRouter.use("/admissions", admissionRouter);
+// apiRouter.use("/uploads", uploadRouter);

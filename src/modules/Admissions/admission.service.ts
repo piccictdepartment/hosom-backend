@@ -6,12 +6,14 @@ import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
 
 import type {
+  ApplicationDocumentType,
   ApplicationStatus,
   AdmissionBatchStatus,
   AdmissionSelectionDecision,
   AdmissionApprovalDecision,
   IntakeStatus,
 } from "../../generated/prisma/client.js";
+import { localStorageService } from "../../integrations/storage/localStorage.service.js";
 
 import type {
   CreateIntakeInput,
@@ -946,5 +948,195 @@ export const admissionService = {
         admissions,
       };
     });
+  },
+
+  // --------------------------------------------------
+  // SECRETARIAT ENROLMENT
+  // Enrols one or more admitted applications into the intake.
+  // --------------------------------------------------
+
+  async enrolApplications(applicationIds: string[], actorId: string) {
+    const uniqueIds = [...new Set(applicationIds)];
+
+    return admissionRepository.transaction(async (tx) => {
+      const applications = await tx.application.findMany({
+        where: {
+          id: {
+            in: uniqueIds,
+          },
+        },
+        include: {
+          student: true,
+        },
+      });
+
+      if (applications.length !== uniqueIds.length) {
+        const foundIds = new Set(applications.map((item) => item.id));
+        const missingId = uniqueIds.find((id) => !foundIds.has(id));
+        throw new AppError(
+          404,
+          "APPLICATION_NOT_FOUND",
+          `Application ${missingId} was not found`,
+        );
+      }
+
+      const enrolled: Array<{
+        applicationId: string;
+        studentId: string;
+        studentNumber: string;
+      }> = [];
+
+      for (const application of applications) {
+        if (
+          application.status !== "ADMITTED" &&
+          application.status !== "READY_FOR_ENROLMENT"
+        ) {
+          throw new AppError(
+            400,
+            "APPLICATION_NOT_ELIGIBLE_FOR_ENROLMENT",
+            `Application ${application.reference} cannot be enrolled because its status is ${application.status}`,
+          );
+        }
+
+        if (!application.student) {
+          throw new AppError(
+            400,
+            "STUDENT_RECORD_MISSING",
+            `Application ${application.reference} has no student record. Finalise admissions first.`,
+          );
+        }
+
+        await tx.application.update({
+          where: {
+            id: application.id,
+          },
+          data: {
+            status: "ENROLLED",
+          },
+        });
+
+        await tx.applicationActivity.create({
+          data: {
+            application: {
+              connect: {
+                id: application.id,
+              },
+            },
+            actor: {
+              connect: {
+                id: actorId,
+              },
+            },
+            action: "APPLICATION_ENROLLED",
+            previousStatus: application.status,
+            newStatus: "ENROLLED",
+            notes: "Student enrolled by Secretariat",
+          },
+        });
+
+        enrolled.push({
+          applicationId: application.id,
+          studentId: application.student.id,
+          studentNumber: application.student.studentNumber ?? "",
+        });
+      }
+
+      return {
+        enrolledCount: enrolled.length,
+        applications: enrolled,
+      };
+    });
+  },
+
+  async uploadApplicationDocument(
+    applicationId: string,
+    input: {
+      documentType: ApplicationDocumentType;
+      reference: string;
+      email: string;
+    },
+    file: Express.Multer.File,
+  ) {
+    const application = await prisma.application.findUnique({
+      where: { id: applicationId },
+    });
+
+    if (!application) {
+      throw new AppError(404, "APPLICATION_NOT_FOUND", "Application not found");
+    }
+
+    const normalizedEmail = input.email.trim().toLowerCase();
+    if (
+      application.reference !== input.reference.trim().toUpperCase() ||
+      application.email !== normalizedEmail
+    ) {
+      throw new AppError(
+        403,
+        "APPLICATION_VERIFICATION_FAILED",
+        "Application reference and email do not match",
+      );
+    }
+
+    const stored = await localStorageService.saveFile(file, "admissions");
+
+    const document = await admissionRepository.createApplicationDocument({
+      application: { connect: { id: application.id } },
+      documentType: input.documentType,
+      originalName: stored.fileName,
+      storageKey: stored.storageKey,
+      mimeType: stored.mimeType,
+      fileSize: stored.fileSize,
+    });
+
+    await admissionRepository.createApplicationActivity({
+      applicationId: application.id,
+      action: "DOCUMENT_UPLOADED",
+      notes: `Uploaded ${input.documentType} (${stored.fileName})`,
+    });
+
+    return {
+      ...document,
+      downloadUrl: `/api/admissions/applications/${application.id}/documents/${document.id}/download`,
+    };
+  },
+
+  async listApplicationDocuments(applicationId: string) {
+    const application = await prisma.application.findUnique({
+      where: { id: applicationId },
+      select: { id: true },
+    });
+    if (!application) {
+      throw new AppError(404, "APPLICATION_NOT_FOUND", "Application not found");
+    }
+    const documents = await admissionRepository.listApplicationDocuments(applicationId);
+    return documents.map((doc) => ({
+      ...doc,
+      downloadUrl: `/api/admissions/applications/${applicationId}/documents/${doc.id}/download`,
+    }));
+  },
+
+  async getApplicationDocumentFile(applicationId: string, documentId: string) {
+    const doc = await admissionRepository.findApplicationDocument(applicationId, documentId);
+    if (!doc) {
+      throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
+    }
+    const fullPath = await localStorageService.getReadableFilePath(doc.storageKey);
+    return { document: doc, fullPath };
+  },
+
+  async deleteApplicationDocument(applicationId: string, documentId: string) {
+    const doc = await admissionRepository.findApplicationDocument(applicationId, documentId);
+    if (!doc) {
+      throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
+    }
+    await admissionRepository.deleteApplicationDocument(doc.id);
+    try {
+      await localStorageService.deleteFile(doc.storageKey);
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === "FILE_NOT_FOUND")) {
+        throw error;
+      }
+    }
+    return { deleted: true, documentId: doc.id };
   },
 };

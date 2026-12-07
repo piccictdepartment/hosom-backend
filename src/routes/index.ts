@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 import admissionRouter from "../modules/Admissions/admission.routes.js";
 import { authRouter } from "../modules/auth/auth.routes.js";
@@ -14,10 +15,13 @@ import {
   courseAssignmentRouter,
   submissionRouter,
 } from "../modules/assignments/assignment.routes.js";
+
 import { uploadRouter } from "../modules/uploads/upload.routes.js";
 import { recordRouter } from "../modules/records/record.routes.js";
+import { paymentRouter } from "../modules/payments/payment.routes.js";
 
 export const apiRouter = Router();
+
 apiRouter.use("/auth", authRouter);
 apiRouter.use("/users", userRouter);
 apiRouter.use("/programs", programRouter);
@@ -31,6 +35,9 @@ apiRouter.use("/assignments", assignmentRouter);
 apiRouter.use("/submissions", submissionRouter);
 apiRouter.use("/courses/:courseId", courseMaterialRouter);
 apiRouter.use("/courses/:courseId", courseAssignmentRouter);
+apiRouter.use("/payments", paymentRouter);
 apiRouter.use("/admissions", admissionRouter);
+
 apiRouter.use("/uploads", uploadRouter);
 apiRouter.use("/records", recordRouter);
+

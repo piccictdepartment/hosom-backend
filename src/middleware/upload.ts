@@ -23,12 +23,12 @@ export const GENERAL_UPLOAD_MIME_TYPES = new Set([
   "video/mp4",
 ]);
 
-function createMulterUpload(allowedMimeTypes: Set<string>) {
+function createMulterUpload(allowedMimeTypes: Set<string>, maxFiles = 1) {
   return multer({
     storage: multer.memoryStorage(),
     limits: {
       fileSize: env.UPLOAD_MAX_FILE_SIZE_BYTES,
-      files: 1,
+      files: maxFiles,
     },
     fileFilter: (_req, file, callback) => {
       if (!allowedMimeTypes.has(file.mimetype)) {
@@ -48,6 +48,7 @@ function createMulterUpload(allowedMimeTypes: Set<string>) {
 
 const generalUploader = createMulterUpload(GENERAL_UPLOAD_MIME_TYPES);
 const documentUploader = createMulterUpload(DOCUMENT_MIME_TYPES);
+const recordDocumentsUploader = createMulterUpload(GENERAL_UPLOAD_MIME_TYPES, 10);
 
 /** Middleware for uploading a single general/course/assignment file under `fieldName`. */
 export function uploadSingleFile(fieldName = "file"): RequestHandler {
@@ -57,4 +58,9 @@ export function uploadSingleFile(fieldName = "file"): RequestHandler {
 /** Middleware for uploading a single document or image (e.g., admissions documents). */
 export function uploadDocumentFile(fieldName = "file"): RequestHandler {
   return documentUploader.single(fieldName);
+}
+
+/** Middleware for uploading multiple optional record documents under `fieldName`. */
+export function uploadRecordDocuments(fieldName = "documents", maxCount = 10): RequestHandler {
+  return recordDocumentsUploader.array(fieldName, maxCount);
 }

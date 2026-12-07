@@ -37,6 +37,8 @@ model User {
   createdSelectionBatches AdmissionSelectionBatch[] @relation("SelectionBatchCreator")
   admissionApprovals      AdmissionApproval[]       @relation("AdmissionApprover")
   applicationActivities   ApplicationActivity[]     @relation("ApplicationActivityActor")
+  createdRecords          Record[]                  @relation("RecordCreator")
+  recordApprovalLogs      RecordApprovalLog[]       @relation("RecordApprovalActor")
 
   @@index([role, isActive])
   @@map("users")
@@ -680,4 +682,87 @@ enum ApplicationNotificationType {
   APPLICATION_APPROVED
   APPLICATION_REJECTED
   ADMISSION_CONFIRMED
+}
+
+enum RecordCategory {
+  BOARD_DECISIONS
+  POLICY
+  SYLLABUS
+  MINUTES
+  OTHER
+}
+
+enum RecordStatus {
+  DRAFT
+  PENDING_HEAD_OF_HOSOM
+  REVERTED_TO_ADMIN
+  PENDING_DIRECTOR
+  APPROVED
+  REJECTED
+}
+
+enum RecordApprovalAction {
+  SENT
+  FORWARDED_TO_DIRECTOR
+  REVERTED_TO_ADMIN
+  APPROVED
+  REJECTED
+  REVERTED_TO_HEAD_OF_HOSOM
+}
+
+model Record {
+  id            String              @id @default(uuid()) @db.VarChar(36)
+  title         String              @db.VarChar(255)
+  category      RecordCategory
+  otherCategory String?             @map("other_category") @db.VarChar(120)
+  departments   Json
+  description   String              @db.LongText
+  tags          Json
+  status        RecordStatus        @default(DRAFT)
+  createdById   String              @map("created_by_id")
+  createdBy     User                @relation("RecordCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  documents     RecordDocument[]
+  approvalLogs  RecordApprovalLog[]
+  createdAt     DateTime            @default(now()) @map("created_at")
+  updatedAt     DateTime            @updatedAt @map("updated_at")
+
+  @@index([category])
+  @@index([status])
+  @@index([createdById])
+  @@index([createdAt])
+  @@map("records")
+}
+
+model RecordApprovalLog {
+  id         String               @id @default(uuid()) @db.VarChar(36)
+  recordId   String               @map("record_id") @db.VarChar(36)
+  record     Record               @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  actorId    String               @map("actor_id")
+  actor      User                 @relation("RecordApprovalActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actorRole  Role                 @map("actor_role")
+  action     RecordApprovalAction
+  fromStatus RecordStatus         @map("from_status")
+  toStatus   RecordStatus         @map("to_status")
+  note       String?              @db.Text
+  createdAt  DateTime             @default(now()) @map("created_at")
+
+  @@index([recordId])
+  @@index([actorId])
+  @@map("record_approval_logs")
+}
+
+model RecordDocument {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  recordId     String   @map("record_id") @db.VarChar(36)
+  record       Record   @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  originalName String   @map("original_name") @db.VarChar(255)
+  fileName     String   @map("file_name") @db.VarChar(255)
+  storageKey   String   @map("storage_key") @db.VarChar(500)
+  fileUrl      String   @map("file_url") @db.VarChar(500)
+  mimeType     String   @map("mime_type") @db.VarChar(120)
+  sizeBytes    Int      @map("size_bytes")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([recordId])
+  @@map("record_documents")
 }

@@ -9,6 +9,7 @@ export const UPLOAD_CATEGORIES = [
   "materials",
   "assignments",
   "submissions",
+  "records",
   "general",
 ] as const;
 

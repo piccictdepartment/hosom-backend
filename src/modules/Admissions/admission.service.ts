@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
+import { feeService } from "../payments/fee.service.js";
 import { hashPassword } from "../../core/security/password.js";
 
 import type {
@@ -530,6 +531,40 @@ export const admissionService = {
       );
     }
 
+    const existingSelections = await prisma.admissionSelection.findMany({
+      where: {
+        applicationId: { in: uniqueApplicationIds },
+        batch: {
+          status: {
+            notIn: ["REJECTED", "RETURNED"],
+          },
+        },
+      },
+      include: {
+        application: {
+          select: { reference: true, firstName: true, surname: true },
+        },
+        batch: {
+          select: { name: true, status: true },
+        },
+      },
+    });
+
+    if (existingSelections.length > 0) {
+      const conflicts = existingSelections
+        .map(
+          (item) =>
+            `${item.application.reference} (${item.application.firstName} ${item.application.surname} in "${item.batch.name}" [${item.batch.status}])`,
+        )
+        .join(", ");
+
+      throw new AppError(
+        409,
+        "APPLICATION_ALREADY_IN_BATCH",
+        `One or more applicants are already in an active or passed selection batch: ${conflicts}`,
+      );
+    }
+
     return admissionRepository.createSelectionBatch({
       name: input.name,
       intake: {
@@ -967,8 +1002,28 @@ export const admissionService = {
         },
         include: {
           student: true,
+          intakeProgram: {
+            include: {
+              program: {
+                select: {
+                  referenceProgramId: true,
+                },
+              },
+            },
+          },
         },
       });
+
+      const targetPeriod =
+        (await tx.academicPeriod.findFirst({
+          where: { isCurrent: true },
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        })) ??
+        (await tx.academicPeriod.findFirst({
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        }));
 
       if (applications.length !== uniqueIds.length) {
         const foundIds = new Set(applications.map((item) => item.id));
@@ -1014,6 +1069,69 @@ export const admissionService = {
             status: "ENROLLED",
           },
         });
+
+        const programId = application.intakeProgram?.program?.referenceProgramId;
+        if (targetPeriod && programId) {
+          const programEnrollment = await tx.programEnrollment.upsert({
+            where: {
+              studentId_programId_academicPeriodId: {
+                studentId: application.student.id,
+                programId,
+                academicPeriodId: targetPeriod.id,
+              },
+            },
+            update: { status: "ACTIVE" },
+            create: {
+              studentId: application.student.id,
+              programId,
+              academicPeriodId: targetPeriod.id,
+              status: "ACTIVE",
+            },
+          });
+
+          await feeService.assignFeesForProgramEnrollment(tx, {
+            studentId: application.student.id,
+            programId,
+            academicPeriodId: targetPeriod.id,
+          });
+
+          const periodCourses = await tx.course.findMany({
+            where: {
+              programId,
+              academicPeriodId: targetPeriod.id,
+              status: "ACTIVE",
+            },
+            select: { id: true },
+          });
+
+          if (periodCourses.length > 0) {
+            const existingEnrollments = await tx.enrollment.findMany({
+              where: {
+                studentId: application.student.id,
+                academicPeriodId: targetPeriod.id,
+                courseId: { in: periodCourses.map((c) => c.id) },
+              },
+              select: { courseId: true },
+            });
+            const existingCourseIds = new Set(
+              existingEnrollments.map((e) => e.courseId),
+            );
+            const toCreate = periodCourses.filter(
+              (c) => !existingCourseIds.has(c.id),
+            );
+
+            if (toCreate.length > 0) {
+              await tx.enrollment.createMany({
+                data: toCreate.map((c) => ({
+                  studentId: application.student!.id,
+                  courseId: c.id,
+                  academicPeriodId: targetPeriod.id,
+                  programEnrollmentId: programEnrollment.id,
+                })),
+              });
+            }
+          }
+        }
 
         await tx.applicationActivity.create({
           data: {

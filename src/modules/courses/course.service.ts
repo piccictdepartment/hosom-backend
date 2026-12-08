@@ -25,7 +25,7 @@ export const courseService = {
     if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
     if (role === "STUDENT") {
       const student = await prisma.student.findUnique({ where: { userId }, select: { id: true } });
-      const enrollment = student ? await prisma.enrollment.findUnique({ where: { studentId_courseId: { studentId: student.id, courseId: course.id } }, select: { status: true } }) : null;
+      const enrollment = student ? await prisma.enrollment.findFirst({ where: { studentId: student.id, courseId: course.id }, orderBy: { enrolledAt: "desc" }, select: { status: true } }) : null;
       if (enrollment?.status !== "ACTIVE") throw new AppError(403, "NOT_ENROLLED", "You are not enrolled in this course");
     }
     if (role === "LECTURER" && !course.lecturers.some((assignment) => assignment.lecturerId === userId)) throw new AppError(403, "COURSE_ACCESS_DENIED", "You are not assigned to this course");

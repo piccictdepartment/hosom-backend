@@ -1,5 +1,6 @@
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
+import { feeService } from "../payments/fee.service.js";
 import type { EnrollmentStatus, Prisma, Role } from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type { createEnrollmentSchema, enrollPeriodSchema, listEnrollmentsSchema, updateEnrollmentSchema } from "./enrollment.validation.js";
@@ -84,6 +85,12 @@ export const enrollmentService = {
           academicPeriodId: input.academicPeriodId,
           status: input.status ?? "ACTIVE",
         },
+      });
+
+      await feeService.assignFeesForProgramEnrollment(tx, {
+        studentId: input.studentId,
+        programId: input.programId,
+        academicPeriodId: input.academicPeriodId,
       });
 
       const existing = await tx.enrollment.findMany({

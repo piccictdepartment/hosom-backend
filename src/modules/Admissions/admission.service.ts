@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
+import { feeService } from "../payments/fee.service.js";
 import { hashPassword } from "../../core/security/password.js";
 
 import type {
@@ -1086,6 +1087,12 @@ export const admissionService = {
               academicPeriodId: targetPeriod.id,
               status: "ACTIVE",
             },
+          });
+
+          await feeService.assignFeesForProgramEnrollment(tx, {
+            studentId: application.student.id,
+            programId,
+            academicPeriodId: targetPeriod.id,
           });
 
           const periodCourses = await tx.course.findMany({

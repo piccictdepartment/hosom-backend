@@ -1,0 +1,11 @@
+ALTER TABLE `announcements`
+  MODIFY COLUMN `category` ENUM(
+    'ACADEMIC_RESULTS',
+    'ACADEMIC_CALENDAR',
+    'POLICY_CHANGE',
+    'GENERAL',
+    'STAFF',
+    'GRADUATION',
+    'FINANCE',
+    'OTHER'
+  ) NOT NULL;

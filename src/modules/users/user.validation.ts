@@ -55,6 +55,28 @@ export const updateUserSchema = z.object({
     }),
 });
 
+export const updateMyProfileSchema = z.object({
+  body: z.object({
+    firstName: z.string().trim().min(1).max(100).optional(),
+    middleName: z.string().trim().max(100).optional().nullable(),
+    surname: z.string().trim().min(1).max(100).optional(),
+    email: z.string().trim().toLowerCase().pipe(z.email().max(254)).optional(),
+    phone: z.string().trim().max(30).optional().nullable(),
+    jobTitle: z.string().trim().max(120).optional().nullable(),
+    department: z.string().trim().max(120).optional().nullable(),
+    officeLocation: z.string().trim().max(180).optional().nullable(),
+    bio: z.string().trim().max(2000).optional().nullable(),
+    profileDetails: z
+      .record(z.string().trim().min(1).max(80), z.string().trim().max(500))
+      .refine((details) => Object.keys(details).length <= 20, {
+        message: "Add no more than 20 additional profile details",
+      })
+      .optional(),
+  }).strict().refine((body) => Object.keys(body).length > 0, {
+    message: "Provide at least one profile field to update",
+  }),
+});
+
 // List, search and filter users
 export const listUsersSchema = z.object({
   query: z

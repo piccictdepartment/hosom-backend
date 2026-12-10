@@ -19,6 +19,12 @@ import {
 import { uploadRouter } from "../modules/uploads/upload.routes.js";
 import { recordRouter } from "../modules/records/record.routes.js";
 import { paymentRouter } from "../modules/payments/payment.routes.js";
+import { requisitionRouter } from "../modules/requisitions/requisition.routes.js";
+import { archiveRouter } from "../modules/archive/archive.routes.js";
+import { reportRouter } from "../modules/reports/report.routes.js";
+import { communicationRouter } from "../modules/communications/communication.routes.js";
+import { notificationRouter } from "../modules/notifications/notification.routes.js";
+import { financeRouter } from "../modules/finance/finance.routes.js";
 
 export const apiRouter = Router();
 
@@ -37,6 +43,12 @@ apiRouter.use("/courses/:courseId", courseMaterialRouter);
 apiRouter.use("/courses/:courseId", courseAssignmentRouter);
 apiRouter.use("/payments", paymentRouter);
 apiRouter.use("/admissions", admissionRouter);
+apiRouter.use("/requisitions", requisitionRouter);
+apiRouter.use("/archive", archiveRouter);
+apiRouter.use("/reports", reportRouter);
+apiRouter.use("/communications", communicationRouter);
+apiRouter.use("/notifications", notificationRouter);
+apiRouter.use("/finance", financeRouter);
 
 apiRouter.use("/uploads", uploadRouter);
 apiRouter.use("/records", recordRouter);

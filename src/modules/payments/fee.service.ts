@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
+import type { Prisma } from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type {
   createFeePaymentSchema,
@@ -11,6 +12,60 @@ import type {
   listFeeStructuresSchema,
   updateFeeStructureSchema,
 } from "./fee.validation.js";
+import { notifyUsers } from "../notifications/notification.service.js";
+
+const feeStructureInclude = {
+  academicPeriod: true,
+  program: true,
+  student: {
+    select: {
+      id: true,
+      studentNumber: true,
+      program: true,
+      status: true,
+      user: {
+        select: {
+          firstName: true,
+          middleName: true,
+          surname: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.FeeStructureInclude;
+
+const feeStructureListInclude = {
+  ...feeStructureInclude,
+  _count: {
+    select: { accounts: true },
+  },
+} satisfies Prisma.FeeStructureInclude;
+
+const feeAccountInclude = {
+  student: {
+    include: {
+      user: {
+        select: {
+          id: true,
+          firstName: true,
+          middleName: true,
+          surname: true,
+          email: true,
+          phone: true,
+        },
+      },
+    },
+  },
+  feeStructure: {
+    include: feeStructureInclude,
+  },
+  payments: {
+    include: {
+      receipt: true,
+    },
+    orderBy: { paidAt: "desc" },
+  },
+} satisfies Prisma.StudentFeeAccountInclude;
 
 export const feeService = {
   async listAcademicPeriods() {
@@ -48,13 +103,7 @@ export const feeService = {
             }
           : {}),
       },
-      include: {
-        academicPeriod: true,
-        program: true,
-        _count: {
-          select: { accounts: true },
-        },
-      },
+      include: feeStructureListInclude,
       orderBy: { createdAt: "desc" },
     });
   },
@@ -96,30 +145,69 @@ export const feeService = {
             }
           : {}),
       },
-      include: {
+      include: feeAccountInclude,
+      orderBy: { createdAt: "desc" },
+    });
+  },
+
+  async listMyAccounts(userId: string) {
+    return prisma.studentFeeAccount.findMany({
+      where: {
+        student: { userId },
+      },
+      select: {
+        id: true,
+        amountDue: true,
+        amountPaid: true,
+        balance: true,
+        status: true,
+        createdAt: true,
         student: {
-          include: {
+          select: {
+            studentNumber: true,
+            program: true,
             user: {
               select: {
-                id: true,
                 firstName: true,
                 middleName: true,
                 surname: true,
-                email: true,
-                phone: true,
               },
             },
           },
         },
         feeStructure: {
-          include: {
-            academicPeriod: true,
-            program: true,
+          select: {
+            name: true,
+            amount: true,
+            dueDate: true,
+            academicPeriod: {
+              select: {
+                name: true,
+                academicYear: true,
+                semester: true,
+              },
+            },
+            program: {
+              select: {
+                name: true,
+              },
+            },
           },
         },
         payments: {
-          include: {
-            receipt: true,
+          select: {
+            id: true,
+            amount: true,
+            method: true,
+            reference: true,
+            status: true,
+            paidAt: true,
+            receipt: {
+              select: {
+                receiptNumber: true,
+                issuedAt: true,
+              },
+            },
           },
           orderBy: { paidAt: "desc" },
         },
@@ -136,6 +224,7 @@ export const feeService = {
         ...(query.studentFeeAccountId
           ? { studentFeeAccountId: query.studentFeeAccountId }
           : {}),
+        ...(query.category ? { receipt: { is: { category: query.category } } } : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.method ? { method: query.method } : {}),
       },
@@ -183,13 +272,7 @@ export const feeService = {
   async getById(id: string) {
     const feeStructure = await prisma.feeStructure.findUnique({
       where: { id },
-      include: {
-        academicPeriod: true,
-        program: true,
-        _count: {
-          select: { accounts: true },
-        },
-      },
+      include: feeStructureListInclude,
     });
 
     if (!feeStructure) {
@@ -228,20 +311,38 @@ export const feeService = {
       }
     }
 
+    if (input.studentId) {
+      const student = await prisma.student.findUnique({
+        where: { id: input.studentId },
+        select: { id: true, status: true },
+      });
+
+      if (!student) {
+        throw new AppError(404, "STUDENT_NOT_FOUND", "Student not found");
+      }
+
+      if (student.status !== "ACTIVE") {
+        throw new AppError(
+          400,
+          "STUDENT_NOT_ACTIVE",
+          "Individual fee structures can only be assigned to active students",
+        );
+      }
+    }
+
     return prisma.feeStructure.create({
       data: {
         name: input.name,
         description: input.description,
+        category: input.category,
         amount: input.amount,
         academicPeriodId: input.academicPeriodId,
         programId: input.programId,
+        studentId: input.studentId,
         dueDate: input.dueDate,
         status: input.status,
       },
-      include: {
-        academicPeriod: true,
-        program: true,
-      },
+      include: feeStructureListInclude,
     });
   },
 
@@ -251,7 +352,14 @@ export const feeService = {
   ) {
     const existing = await prisma.feeStructure.findUnique({
       where: { id },
-      select: { id: true },
+      select: {
+        id: true,
+        programId: true,
+        studentId: true,
+        _count: {
+          select: { accounts: true },
+        },
+      },
     });
 
     if (!existing) {
@@ -259,6 +367,31 @@ export const feeService = {
         404,
         "FEE_STRUCTURE_NOT_FOUND",
         "Fee structure not found",
+      );
+    }
+
+    const nextProgramId =
+      input.programId === undefined ? existing.programId : input.programId;
+    const nextStudentId =
+      input.studentId === undefined ? existing.studentId : input.studentId;
+
+    if (nextProgramId && nextStudentId) {
+      throw new AppError(
+        400,
+        "INVALID_FEE_STRUCTURE_SCOPE",
+        "Choose either a programme or an individual student, not both",
+      );
+    }
+
+    const scopeChanged =
+      nextProgramId !== existing.programId ||
+      nextStudentId !== existing.studentId;
+
+    if (existing._count.accounts > 0 && scopeChanged) {
+      throw new AppError(
+        409,
+        "FEE_STRUCTURE_SCOPE_LOCKED",
+        "Fee structure recipients cannot be changed after student accounts have been generated",
       );
     }
 
@@ -288,13 +421,29 @@ export const feeService = {
       }
     }
 
+    if (input.studentId && input.studentId !== existing.studentId) {
+      const student = await prisma.student.findUnique({
+        where: { id: input.studentId },
+        select: { id: true, status: true },
+      });
+
+      if (!student) {
+        throw new AppError(404, "STUDENT_NOT_FOUND", "Student not found");
+      }
+
+      if (student.status !== "ACTIVE") {
+        throw new AppError(
+          400,
+          "STUDENT_NOT_ACTIVE",
+          "Individual fee structures can only be assigned to active students",
+        );
+      }
+    }
+
     return prisma.feeStructure.update({
       where: { id },
       data: input,
-      include: {
-        academicPeriod: true,
-        program: true,
-      },
+      include: feeStructureListInclude,
     });
   },
 
@@ -327,25 +476,12 @@ export const feeService = {
       const students = await tx.student.findMany({
         where: {
           status: "ACTIVE",
+          ...(feeStructure.studentId
+            ? { id: feeStructure.studentId }
+            : {}),
           ...(feeStructure.program
             ? { program: feeStructure.program.name }
             : {}),
-          enrollments: {
-            some: {
-              status: "ACTIVE",
-              OR: [
-                {
-                  academicPeriodId: feeStructure.academicPeriodId,
-                },
-                {
-                  academicPeriodId: null,
-                  course: {
-                    academicPeriodId: feeStructure.academicPeriodId,
-                  },
-                },
-              ],
-            },
-          },
         },
         select: {
           id: true,
@@ -421,6 +557,8 @@ export const feeService = {
           id: true,
           balance: true,
           status: true,
+          student: { select: { userId: true } },
+          feeStructure: { select: { name: true, category: true } },
         },
       });
 
@@ -540,8 +678,18 @@ export const feeService = {
         data: {
           paymentId: payment.id,
           receiptNumber,
+          category: account.feeStructure.category,
           issuedById: recordedById,
         },
+      });
+
+      await notifyUsers(tx, [account.student.userId], {
+        title: "Fee payment received",
+        message: `MWK ${input.amount.toLocaleString("en-GB")} was recorded for ${account.feeStructure.name}. Receipt ${receiptNumber} is available in your fee account.`,
+        type: "WORKFLOW",
+        entityType: "fee-payment",
+        entityId: payment.id,
+        href: "/portal/student/fees",
       });
 
       return {

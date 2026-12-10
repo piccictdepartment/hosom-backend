@@ -117,4 +117,4 @@ Errors:
 
 - Actual binary file upload/download: material endpoints currently store metadata, text, URLs and storage keys. A file storage provider is not yet connected.
 - Production password-reset email delivery: local development can log a reset token; configure an approved email provider before production.
-- Complete dashboard aggregation, admissions applications, finance, examinations, results approval, announcements, notifications and audit trail: outside the implemented Phase 1 API set.
+- Complete dashboard aggregation, finance, examinations, results approval, announcements, general notifications and audit trail: outside the implemented Phase 1 API set. Admissions and enrolment workflows are implemented; candidate email delivery requires Resend configuration.

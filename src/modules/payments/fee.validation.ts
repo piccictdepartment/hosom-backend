@@ -1,6 +1,15 @@
 
 import { z } from "zod";
 
+const feeCategory = z.enum([
+  "TUITION",
+  "REGISTRATION",
+  "EXAMINATION",
+  "LIBRARY",
+  "ACCOMMODATION",
+  "OTHER",
+]);
+
 export const feeStructureIdSchema = z.object({
   params: z.object({
     id: z.uuid(),
@@ -47,6 +56,7 @@ export const listFeePaymentsSchema = z.object({
   query: z.object({
     studentFeeAccountId: z.uuid().optional(),
     status: z.enum(["PENDING", "CONFIRMED", "REVERSED"]).optional(),
+    category: feeCategory.optional(),
     method: z.enum([
       "CASH",
       "BANK_TRANSFER",
@@ -61,12 +71,20 @@ export const createFeeStructureSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(150),
     description: z.string().trim().max(500).optional().nullable(),
+    category: feeCategory.default("OTHER"),
     amount: z.number().positive().finite(),
     academicPeriodId: z.uuid(),
     programId: z.uuid().optional().nullable(),
+    studentId: z.uuid().optional().nullable(),
     dueDate: z.coerce.date().optional().nullable(),
     status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
-  }).strict(),
+  }).strict().refine(
+    (value) => !(value.programId && value.studentId),
+    {
+      message: "Choose either a programme or an individual student, not both",
+      path: ["studentId"],
+    },
+  ),
 });
 
 export const updateFeeStructureSchema = z.object({
@@ -76,12 +94,22 @@ export const updateFeeStructureSchema = z.object({
   body: z.object({
     name: z.string().trim().min(2).max(150).optional(),
     description: z.string().trim().max(500).optional().nullable(),
+    category: feeCategory.optional(),
     amount: z.number().positive().finite().optional(),
     academicPeriodId: z.uuid().optional(),
     programId: z.uuid().optional().nullable(),
+    studentId: z.uuid().optional().nullable(),
     dueDate: z.coerce.date().optional().nullable(),
     status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
-  }).strict().refine((value) => Object.keys(value).length > 0),
+  }).strict()
+    .refine((value) => Object.keys(value).length > 0)
+    .refine(
+      (value) => !(value.programId && value.studentId),
+      {
+        message: "Choose either a programme or an individual student, not both",
+        path: ["studentId"],
+      },
+    ),
 });
 
 export const createFeePaymentSchema = z.object({

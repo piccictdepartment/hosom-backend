@@ -205,6 +205,13 @@ export const submitSelectionBatchSchema = z.object({
   params: z.object({ batchId: uuid }),
 });
 
+export const admitApplicationsSchema = z.object({
+  params: z.object({ batchId: uuid }),
+  body: z.object({
+    applicationIds: z.array(uuid).min(1),
+  }),
+});
+
 export const approveSelectionBatchSchema = z.object({
   params: z.object({ batchId: uuid }),
   body: z.object({

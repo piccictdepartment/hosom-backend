@@ -1,6 +1,6 @@
 # HOSOM HELMS API architecture — Phase 1
 
-The backend is a modular Express 5 / TypeScript API using Prisma 7 and MySQL. The Phase 1 feature modules include authentication, users, students, programmes, courses, enrolments, learning materials, assignments and submissions.
+The backend is a modular Express 5 / TypeScript API using Prisma 7 and MySQL. The Phase 1 feature modules include authentication, users, students, programmes, courses, enrolments, Finance fee accounts, learning materials, assignments and submissions.
 
 ## Request flow
 
@@ -16,7 +16,7 @@ The backend is a modular Express 5 / TypeScript API using Prisma 7 and MySQL. Th
 
 ## Security boundaries
 
-JWTs identify a persisted `UserSession`; logout and logout-all revoke session records. `SESSION_IDLE_TIMEOUT_MS` controls the default inactivity timeout. `authorize(...)` applies role-based route restrictions. Domain services enforce record scope, including lecturer-to-course assignment and student-to-course enrolment checks. Zod validates request bodies, route parameters and query strings before controller operations.
+JWTs identify a persisted `UserSession`; logout and logout-all revoke session records. `SESSION_IDLE_TIMEOUT_MS` controls the default inactivity timeout. `authorize(...)` applies role-based route restrictions. Domain services enforce record scope, including lecturer-to-course assignment, student-to-course enrolment checks, and student-owned fee account access. Zod validates request bodies, route parameters and query strings before controller operations.
 
 Public staff registration is disabled. `POST /api/auth/register` requires `SYSTEM_ADMIN` or `ADMINISTRATION`; public applicants use `POST /api/students/register` and receive a `PENDING` student record.
 
@@ -24,7 +24,7 @@ Public staff registration is disabled. `POST /api/auth/register` requires `SYSTE
 
 The application and Prisma CLI read `DATABASE_URL`. Automated integration tests require a separate `TEST_DATABASE_URL` whose database name ends in `_test`; tests refuse to run against the application database. Demo seeding clears sample tables and is only for a disposable local database.
 
-The supplied migration directory currently contains the initial users-table migration only, while the Prisma schema includes the wider Phase 1 model set. `npm run db:sync` is provided for local disposable development databases. Before production, generate and review a complete migration history from the current schema on the Windows development environment and verify it against a fresh test database.
+The supplied migration directory contains the initial users-table migration; additive SQL for Finance fee scope, categorized Finance records and requisitions is maintained in `prisma/manual-migrations/`. Apply each applicable manual migration to the appropriate database before deploying dependent code. Finance workspace records require the fee/document/report migration and the Finance announcement-category migration. `npm run db:sync` is provided for local disposable development databases. Before production, generate and review a complete migration history from the current schema and verify it against a fresh test database.
 
 ## Error and response contract
 
@@ -32,7 +32,7 @@ Success responses use `{ success: true, data, meta? }`. Errors use `{ success: f
 
 ## Known architecture gaps
 
-- Binary upload/object storage is not connected; learning material endpoints currently persist metadata, text, URLs and storage keys.
+- Finance document uploads use bounded local storage and authenticated downloads; cloud/object storage and malware scanning are not connected. Learning material endpoints currently persist metadata, text, URLs and storage keys.
 - Fine-grained database-backed permissions and a complete audit-log subsystem are not implemented in this phase.
 - Password reset tokens are generated and validated, but production email delivery is not configured.
-- Dashboard aggregate endpoints and several SRS modules (finance, results, exams, notifications, reports, admissions applications and attendance) remain outside the implemented Phase 1 API.
+- Several SRS modules (results, exams and attendance) remain outside the implemented API. Finance fee accounts, categorized documents/receipts, saved Finance reports, requisitions, the Secretariat archive and Secretariat reports are connected.

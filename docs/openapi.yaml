@@ -3,9 +3,9 @@ info:
   title: HOSOM HELMS Phase 1 API
   version: 1.0.0
   description: >-
-    Phase 1 API for authentication, student records, programme and course setup,
-    enrolment, learning materials, and assignment/submission workflows. See
-    api-requirements-mapping.md for the complete implementation status and gaps.
+    API for authentication, student records, programme and course setup,
+    admissions, enrolment, Finance, requisitions, the Secretariat archive and
+    reporting. See api-requirements-mapping.md for implementation status.
 servers:
   - url: http://localhost:4000
 security:
@@ -53,6 +53,68 @@ paths:
       responses:
         '200': { description: Current user profile }
         '401': { description: Missing or invalid token }
+  /api/users/me:
+    get:
+      summary: Return the authenticated user's profile
+      responses:
+        '200': { description: Current profile and role-safe account details }
+        '401': { description: Missing or invalid token }
+    patch:
+      summary: Add missing contact and professional profile information
+      description: Users may add values to blank profile fields and new custom details. Existing values are read-only; role and account status cannot be changed here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                firstName: { type: string, maxLength: 100 }
+                middleName: { type: string, nullable: true, maxLength: 100 }
+                surname: { type: string, maxLength: 100 }
+                email: { type: string, format: email, maxLength: 254 }
+                phone: { type: string, nullable: true, maxLength: 30 }
+                jobTitle: { type: string, nullable: true, maxLength: 120 }
+                department: { type: string, nullable: true, maxLength: 120 }
+                officeLocation: { type: string, nullable: true, maxLength: 180 }
+                bio: { type: string, nullable: true, maxLength: 2000 }
+                profileDetails:
+                  type: object
+                  maxProperties: 20
+                  additionalProperties: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Updated user profile }
+        '400': { description: Invalid profile fields }
+        '409': { description: Profile value is already provided or the email address is in use }
+        '401': { description: Missing or invalid token }
+  /api/users/me/profile-image:
+    get:
+      summary: Read the authenticated user's profile image
+      responses:
+        '200':
+          description: Profile image
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '404': { description: No profile image is stored }
+        '401': { description: Missing or invalid token }
+    post:
+      summary: Upload or replace the authenticated user's profile image
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: JPG, PNG or WebP; maximum 5 MB in the portal }
+      responses:
+        '200': { description: Profile image updated }
+        '400': { description: Unsupported image type or missing file }
+        '401': { description: Missing or invalid token }
   /api/auth/logout:
     post:
       summary: Revoke the current session
@@ -74,6 +136,16 @@ paths:
       summary: Create a student record (authorized staff)
       responses:
         '201': { description: Student created with unique student ID }
+  /api/payments/my-fee-accounts:
+    get:
+      summary: Return fee accounts for the authenticated student
+      description: >
+        Requires the STUDENT role. The API derives the student identity from
+        the authenticated session and does not accept a caller-supplied student ID.
+      responses:
+        '200': { description: The student's fee accounts and recorded payments }
+        '401': { description: Missing or invalid token }
+        '403': { description: The authenticated user is not a student }
   /api/programs:
     get:
       security: []
@@ -109,6 +181,131 @@ paths:
         '201': { description: Enrolment created }
         '400': { description: Student or course is not active }
         '409': { description: Duplicate enrolment }
+  /api/admissions/applications:
+    get:
+      summary: List applications for Secretariat review
+      responses:
+        '200': { description: Paginated applications and supporting documents }
+        '401': { description: Authentication required }
+        '403': { description: Secretariat role required }
+  /api/admissions/applications/{applicationId}/review:
+    patch:
+      summary: Qualify, return or mark an application not qualified
+      parameters:
+        - in: path
+          name: applicationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Application review saved }
+        '400': { description: Application is not reviewable }
+  /api/admissions/applications/{applicationId}/documents/{documentId}/download:
+    get:
+      summary: Download an application supporting document
+      parameters:
+        - in: path
+          name: applicationId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: documentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Supporting document file }
+        '404': { description: Application document not found }
+  /api/admissions/selection-batches:
+    get:
+      summary: List selection batches for Secretariat or Head of Programs
+      responses:
+        '200': { description: Paginated selection batches }
+    post:
+      summary: Create a selection batch from qualified applications
+      responses:
+        '201': { description: Draft selection batch created }
+        '400': { description: Applications are not qualified or share no intake }
+  /api/admissions/selection-batches/{batchId}/submit:
+    post:
+      summary: Submit a selection batch for Head of Programs review
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Batch submitted for approval }
+  /api/admissions/selection-batches/{batchId}/approval:
+    post:
+      summary: Approve or return a submitted selection batch
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Approval decision recorded }
+        '403': { description: Head of Programs role required }
+  /api/admissions/selection-batches/{batchId}/finalise:
+    post:
+      summary: Admit every selected candidate in an approved batch
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Admission records confirmed }
+  /api/admissions/selection-batches/{batchId}/admit:
+    post:
+      summary: Admit selected candidates in an approved batch
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationIds]
+              properties:
+                applicationIds:
+                  type: array
+                  minItems: 1
+                  items: { type: string, format: uuid }
+      responses:
+        '200': { description: Requested admission records confirmed }
+        '400': { description: Candidate is not selected in this batch }
+        '409': { description: Candidate is not approved for admission }
+  /api/admissions/selection-batches/{batchId}/notifications:
+    post:
+      summary: Send queued admission notifications using Resend
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Delivery counts and any failed notifications }
+        '503': { description: Resend sender configuration is missing }
+  /api/admissions/selection-batches/{batchId}/forward-to-enrolment:
+    post:
+      summary: Forward finalized admissions to Secretariat Enrolment
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Forwarded candidate count }
+  /api/admissions/enrol:
+    post:
+      summary: Complete student registration and assign student numbers
+      responses:
+        '200': { description: Enrolment records created and applications enrolled }
+        '400': { description: Application is not ready for enrolment }
   /api/materials:
     get:
       summary: List learning materials visible to the authenticated user
@@ -138,6 +335,603 @@ paths:
       responses:
         '201': { description: Submission saved }
         '403': { description: Student is not enrolled in the course }
+  /api/requisitions:
+    get:
+      summary: List persisted requisitions visible to the authenticated role
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200': { description: Requisition register and pagination }
+        '403': { description: Role is not allowed to view requisitions }
+    post:
+      summary: Create a requisition draft with optional supporting documents
+      description: Secretariat or Administration may create a request. Submission routes it to the Director.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [title, description, category, requiresPayment, amount]
+              properties:
+                title: { type: string, maxLength: 180 }
+                description: { type: string }
+                category: { type: string, enum: [GOODS, SERVICES, TRAVEL, REIMBURSEMENT, UTILITIES, OTHER] }
+                requiresPayment: { type: boolean }
+                amount: { type: number, minimum: 0 }
+                beneficiaryName: { type: string }
+                destinationProvider: { type: string }
+                destinationAccount: { type: string }
+                documents:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        '201': { description: Draft requisition created }
+        '400': { description: Invalid request or payment destination }
+  /api/requisitions/payments:
+    get:
+      summary: List paid requisition transactions for the Finance payment register
+      description: Requires FINANCE or SYSTEM_ADMIN. Optionally filter by the requisition category.
+      parameters:
+        - in: query
+          name: category
+          schema:
+            type: string
+            enum: [GOODS, SERVICES, TRAVEL, REIMBURSEMENT, UTILITIES, POLICY_CHANGE, ACADEMIC, COMMUNICATION, OTHER]
+      responses:
+        '200': { description: Requisition payment details with category and receipt metadata }
+        '403': { description: Finance role required }
+  /api/requisitions/{id}:
+    get:
+      summary: Retrieve a requisition, document list and approval/payment history
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Requisition detail }
+        '404': { description: Requisition not found }
+    patch:
+      summary: Revise a draft or returned requisition
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Requisition updated }
+        '409': { description: Requisition cannot be edited in its current state }
+  /api/requisitions/{id}/submit:
+    post:
+      summary: Submit or resubmit a requisition to the Director
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Requisition is awaiting Director review }
+        '409': { description: Requisition cannot be submitted in its current state }
+  /api/requisitions/{id}/director-review:
+    post:
+      summary: Approve, return or reject a requisition as Director
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [APPROVE, RETURN, REJECT] }
+                note: { type: string }
+      responses:
+        '200': { description: Director decision recorded }
+        '403': { description: Director role required }
+  /api/requisitions/{id}/finance-review:
+    post:
+      summary: Approve a payment request for Finance processing or return it
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Finance review recorded }
+        '403': { description: Finance role required }
+  /api/requisitions/{id}/payments:
+    post:
+      summary: Record an externally completed transfer and its receipt
+      description: HOSOM does not initiate a bank transfer. Finance records the payment only after completing it outside the system.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [amount, method, receipt]
+              properties:
+                amount: { type: number, exclusiveMinimum: 0 }
+                method: { type: string, enum: [CASH, BANK_TRANSFER, AIRTEL_MONEY, TNM_MPAMBA, OTHER] }
+                reference: { type: string }
+                notes: { type: string }
+                paidAt: { type: string, format: date-time }
+                receipt: { type: string, format: binary }
+      responses:
+        '201': { description: Payment and receipt recorded }
+        '400': { description: Receipt missing or amount exceeds the remaining balance }
+  /api/archive:
+    get:
+      summary: Browse the categorized institutional document archive
+      parameters:
+        - in: query
+          name: category
+          schema: { type: string, enum: [APPLICATION, INSTITUTIONAL, REQUISITION, RECEIPT] }
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50 }
+      responses:
+        '200': { description: Categorized archive items and totals }
+        '403': { description: Archive category is not visible to this role }
+  /api/archive/{source}/{id}/download:
+    get:
+      summary: Download an authorized archive document or payment receipt
+      parameters:
+        - in: path
+          name: source
+          required: true
+          schema: { type: string, enum: [application, institutional, requisition, receipt] }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Document file }
+        '403': { description: Role cannot access the requested archive source }
+        '404': { description: Archive document not found }
+  /api/finance/documents:
+    get:
+      summary: Search Finance's categorized document archive
+      description: Finance and System Admin only. Defaults to active documents; archived items can be selected explicitly.
+      parameters:
+        - in: query
+          name: category
+          schema: { type: string, enum: [BANK_STATEMENT, BUDGET, FEE_SCHEDULE, INVOICE, PAYMENT_SUPPORT, AUDIT, OTHER] }
+        - in: query
+          name: status
+          schema: { type: string, enum: [ACTIVE, ARCHIVED], default: ACTIVE }
+        - in: query
+          name: search
+          schema: { type: string, maxLength: 100 }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200': { description: Categorized Finance documents and pagination }
+        '403': { description: Finance role required }
+    post:
+      summary: Upload a categorized Finance document
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [title, category, file]
+              properties:
+                title: { type: string, minLength: 2, maxLength: 180 }
+                description: { type: string, maxLength: 1000 }
+                category: { type: string, enum: [BANK_STATEMENT, BUDGET, FEE_SCHEDULE, INVOICE, PAYMENT_SUPPORT, AUDIT, OTHER] }
+                file: { type: string, format: binary }
+      responses:
+        '201': { description: Finance document saved to the archive }
+        '400': { description: Invalid document details or file type }
+        '403': { description: Finance role required }
+  /api/finance/documents/{id}/download:
+    get:
+      summary: Download a Finance archive document
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Document file }
+        '403': { description: Finance role required }
+        '404': { description: Document not found }
+  /api/finance/documents/{id}/archive:
+    post:
+      summary: Archive a Finance document without deleting its file
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Document archived }
+        '404': { description: Document not found }
+  /api/finance/documents/{id}/restore:
+    post:
+      summary: Restore an archived Finance document
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Document restored }
+        '404': { description: Document not found }
+  /api/finance/reports:
+    get:
+      summary: List saved Finance report snapshots
+      parameters:
+        - in: query
+          name: category
+          schema: { type: string, enum: [COLLECTIONS, BALANCES, PAYMENT_METHODS, REQUISITIONS] }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200': { description: Saved reports and pagination }
+        '403': { description: Finance role required }
+    post:
+      summary: Generate and save a categorized Finance report snapshot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, category]
+              properties:
+                title: { type: string, minLength: 2, maxLength: 180 }
+                category: { type: string, enum: [COLLECTIONS, BALANCES, PAYMENT_METHODS, REQUISITIONS] }
+                from: { type: string, format: date }
+                to: { type: string, format: date }
+      responses:
+        '201': { description: Saved Finance report snapshot }
+        '400': { description: Invalid category or date range }
+        '403': { description: Finance role required }
+  /api/finance/reports/{category}:
+    get:
+      summary: Generate live Finance analytics for a report category
+      parameters:
+        - in: path
+          name: category
+          required: true
+          schema: { type: string, enum: [COLLECTIONS, BALANCES, PAYMENT_METHODS, REQUISITIONS] }
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        '200': { description: Summary metrics and categorized chart datasets }
+        '400': { description: Invalid category or date range }
+        '403': { description: Finance role required }
+  /api/reports/secretariat:
+    get:
+      summary: Generate live Secretariat admission, enrolment, requisition and archive aggregates
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        '200': { description: Summary metrics and categorized chart datasets }
+        '403': { description: Secretariat or System Admin role required }
+  /api/communications/recipients:
+    get:
+      summary: Search active users for announcement or event targeting
+      parameters:
+        - in: query
+          name: search
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200': { description: Minimal recipient identities and roles }
+        '403': { description: Secretariat, Finance or Administration role required }
+  /api/communications/announcements:
+    get:
+      summary: List published announcements visible to the authenticated user
+      parameters:
+        - in: query
+          name: category
+          schema: { type: string, enum: [ACADEMIC_RESULTS, ACADEMIC_CALENDAR, POLICY_CHANGE, GENERAL, STAFF, GRADUATION, FINANCE, OTHER] }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200': { description: Published announcements visible to the user }
+    post:
+      summary: Publish an announcement to a snapshotted user audience
+      description: Secretariat, Administration, Finance and System Admin can publish to all active users, students, staff or selected active users. Finance can use Finance and General categories. Recipients receive in-app notifications.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, body, category, audience]
+              properties:
+                title: { type: string, minLength: 3, maxLength: 180 }
+                body: { type: string, minLength: 3, maxLength: 10000 }
+                category: { type: string, enum: [ACADEMIC_RESULTS, ACADEMIC_CALENDAR, POLICY_CHANGE, GENERAL, STAFF, GRADUATION, FINANCE, OTHER] }
+                audience: { type: string, enum: [ALL_USERS, STUDENTS, STAFF, SPECIFIC_USERS] }
+                recipientIds: { type: array, items: { type: string, format: uuid } }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        '201': { description: Published announcement }
+        '400': { description: Invalid or empty specific recipient set }
+  /api/communications/announcements/from-requisition/{id}:
+    post:
+      summary: Publish an announcement linked to an approved non-payment requisition
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, body, category, audience]
+              properties:
+                title: { type: string, maxLength: 180 }
+                body: { type: string, maxLength: 10000 }
+                category: { type: string, enum: [ACADEMIC_RESULTS, ACADEMIC_CALENDAR, POLICY_CHANGE, GENERAL, STAFF, GRADUATION, FINANCE, OTHER] }
+                audience: { type: string, enum: [ALL_USERS, STUDENTS, STAFF, SPECIFIC_USERS] }
+                recipientIds: { type: array, items: { type: string, format: uuid } }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        '201': { description: Published linked announcement }
+        '404': { description: Requisition not found }
+        '409': { description: Requisition is not approved, requires payment, or has already been announced }
+  /api/communications/events:
+    get:
+      summary: List events visible to the user's operational role or recipient scope
+      parameters:
+        - in: query
+          name: category
+          schema: { type: string, enum: [ACADEMIC, STUDENT, STAFF, GRADUATION, GENERAL, OTHER] }
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200': { description: Event records, scoped by role and recipients }
+    post:
+      summary: Create an event draft with optional Director approval and Finance processing
+      description: Finance payment is recorded only after an external transfer and requires an uploaded receipt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, description, location, spoc, startsAt, audience]
+              properties:
+                title: { type: string, maxLength: 180 }
+                description: { type: string, maxLength: 10000 }
+                location: { type: string, maxLength: 255 }
+                spoc: { type: string, maxLength: 180 }
+                startsAt: { type: string, format: date-time }
+                endsAt: { type: string, format: date-time }
+                category: { type: string, enum: [ACADEMIC, STUDENT, STAFF, GRADUATION, GENERAL, OTHER], default: GENERAL }
+                audience: { type: string, enum: [ALL_USERS, STUDENTS, STAFF, SPECIFIC_USERS] }
+                recipientIds: { type: array, items: { type: string, format: uuid } }
+                requiresDirectorApproval: { type: boolean, default: true }
+                requiresPayment: { type: boolean, default: false }
+                amount: { type: number, minimum: 0 }
+                beneficiaryName: { type: string, maxLength: 180 }
+                destinationAccount: { type: string, maxLength: 120 }
+      responses:
+        '201': { description: Event draft }
+        '400': { description: Invalid event details or recipient set }
+  /api/communications/events/{id}/submit:
+    post:
+      summary: Submit an event into the required Director/Finance workflow
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Event submitted or scheduled if no review is required }
+        '409': { description: Event cannot be submitted in its current state }
+  /api/communications/events/{id}/director-review:
+    post:
+      summary: Approve, return or reject an event
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [APPROVE, RETURN, REJECT] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200': { description: Director-reviewed event }
+        '403': { description: Director role required }
+  /api/communications/events/{id}/finance-review:
+    post:
+      summary: Approve event funding or return the event to Secretariat
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [APPROVE_PAYMENT, RETURN] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200': { description: Finance-reviewed event }
+        '403': { description: Finance role required }
+  /api/communications/events/{id}/payments:
+    post:
+      summary: Record an externally completed event payment with receipt
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [amount, method, receipt]
+              properties:
+                amount: { type: number, exclusiveMinimum: 0 }
+                method: { type: string, enum: [CASH, BANK_TRANSFER, AIRTEL_MONEY, TNM_MPAMBA, OTHER] }
+                reference: { type: string, maxLength: 100 }
+                notes: { type: string, maxLength: 500 }
+                paidAt: { type: string, format: date-time }
+                receipt: { type: string, format: binary }
+      responses:
+        '201': { description: Payment and receipt recorded }
+        '400': { description: Missing receipt or amount exceeds remaining balance }
+        '403': { description: Finance role required }
+  /api/communications/events/{id}/payments/{paymentId}/receipt:
+    get:
+      summary: Download a receipt for an event payment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: paymentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Receipt file }
+        '403': { description: Operational or Finance role required }
+        '404': { description: Receipt not found }
+  /api/communications/events/{id}/status:
+    post:
+      summary: Mark a scheduled event completed or cancelled
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [COMPLETED, CANCELLED] }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        '200': { description: Updated event and notified attendees }
+        '409': { description: Event is not scheduled }
+  /api/communications/dashboard:
+    get:
+      summary: Retrieve live Secretariat workspace metrics
+      responses:
+        '200': { description: Application, active student, requisition, event, announcement and unread notification counts }
+        '403': { description: Secretariat or administration role required }
+  /api/notifications:
+    get:
+      summary: List the authenticated user's in-app notifications
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - in: query
+          name: unreadOnly
+          schema: { type: boolean }
+      responses:
+        '200': { description: User-scoped notifications and unread count }
+  /api/notifications/unread-count:
+    get:
+      summary: Count unread notifications for the authenticated user
+      responses:
+        '200': { description: Unread notification count }
+  /api/notifications/read-all:
+    post:
+      summary: Mark the authenticated user's notifications as read
+      responses:
+        '200': { description: Number of notifications updated }
+  /api/notifications/{id}/read:
+    patch:
+      summary: Mark one of the authenticated user's notifications as read
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated notification }
+        '404': { description: Notification not found for this user }
 components:
   securitySchemes:
     bearerAuth:

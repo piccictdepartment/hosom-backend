@@ -17,6 +17,13 @@ import {
 
 export const paymentRouter = Router();
 
+paymentRouter.get(
+  "/my-fee-accounts",
+  authenticate,
+  authorize("STUDENT"),
+  feeController.listMyAccounts,
+);
+
 // All fee-management operations are restricted to Finance officers.
 paymentRouter.use(authenticate, authorize("FINANCE"));
 

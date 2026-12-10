@@ -10,35 +10,55 @@ datasource db {
 }
 
 model User {
-  id                  String                 @id @default(uuid())
-  email               String                 @unique
-  passwordHash        String                 @map("password_hash") @db.VarChar(255)
-  firstName           String                 @map("first_name") @db.VarChar(100)
-  surname             String                 @map("last_name") @db.VarChar(100)
-  role                Role                   @default(STUDENT)
-  isActive            Boolean                @default(true) @map("is_active")
-  createdAt           DateTime               @default(now()) @map("created_at")
-  updatedAt           DateTime               @updatedAt @map("updated_at")
-  loggedInAt          DateTime?              @map("logged_in_at")
-  middleName          String?                @map("middle_name") @db.VarChar(100)
-  phone               String?                @map("phone") @db.VarChar(30)
-  gradedSubmissions   AssignmentSubmission[] @relation("SubmissionGrader")
-  createdAssignments  Assignment[]
-  taughtCourses       CourseLecturer[]
-  createdMaterials    LearningMaterial[]
-  passwordResetTokens PasswordResetToken[]
-  student             Student?
-  sessions            UserSession[]
+  id                     String                 @id @default(uuid())
+  email                  String                 @unique
+  passwordHash           String                 @map("password_hash") @db.VarChar(255)
+  firstName              String                 @map("first_name") @db.VarChar(100)
+  surname                String                 @map("last_name") @db.VarChar(100)
+  role                   Role                   @default(STUDENT)
+  isActive               Boolean                @default(true) @map("is_active")
+  createdAt              DateTime               @default(now()) @map("created_at")
+  updatedAt              DateTime               @updatedAt @map("updated_at")
+  loggedInAt             DateTime?              @map("logged_in_at")
+  middleName             String?                @map("middle_name") @db.VarChar(100)
+  phone                  String?                @map("phone") @db.VarChar(30)
+  jobTitle               String?                @map("job_title") @db.VarChar(120)
+  department             String?                @db.VarChar(120)
+  officeLocation         String?                @map("office_location") @db.VarChar(180)
+  bio                    String?                @db.Text
+  profileDetails         Json?                  @map("profile_details")
+  profileImageStorageKey String?                @map("profile_image_storage_key") @db.VarChar(500)
+  profileImageName       String?                @map("profile_image_name") @db.VarChar(255)
+  profileImageMimeType   String?                @map("profile_image_mime_type") @db.VarChar(120)
+  gradedSubmissions      AssignmentSubmission[] @relation("SubmissionGrader")
+  createdAssignments     Assignment[]
+  taughtCourses          CourseLecturer[]
+  createdMaterials       LearningMaterial[]
+  passwordResetTokens    PasswordResetToken[]
+  student                Student?
+  sessions               UserSession[]
 
-  createdIntakes          Intake[]                  @relation("IntakeCreator")
-  createdHopPrograms      HopProgram[]              @relation("HopProgramCreator")
-  createdHopCourses       HopCourse[]               @relation("HopCourseCreator")
-  applicationReviews      ApplicationReview[]       @relation("ApplicationReviewer")
-  createdSelectionBatches AdmissionSelectionBatch[] @relation("SelectionBatchCreator")
-  admissionApprovals      AdmissionApproval[]       @relation("AdmissionApprover")
-  applicationActivities   ApplicationActivity[]     @relation("ApplicationActivityActor")
-  createdRecords          Record[]                  @relation("RecordCreator")
-  recordApprovalLogs      RecordApprovalLog[]       @relation("RecordApprovalActor")
+  createdIntakes              Intake[]                    @relation("IntakeCreator")
+  createdHopPrograms          HopProgram[]                @relation("HopProgramCreator")
+  createdHopCourses           HopCourse[]                 @relation("HopCourseCreator")
+  applicationReviews          ApplicationReview[]         @relation("ApplicationReviewer")
+  createdSelectionBatches     AdmissionSelectionBatch[]   @relation("SelectionBatchCreator")
+  admissionApprovals          AdmissionApproval[]         @relation("AdmissionApprover")
+  applicationActivities       ApplicationActivity[]       @relation("ApplicationActivityActor")
+  createdRecords              Record[]                    @relation("RecordCreator")
+  recordApprovalLogs          RecordApprovalLog[]         @relation("RecordApprovalActor")
+  requestedRequisitions       Requisition[]               @relation("RequisitionRequester")
+  requisitionApprovalLogs     RequisitionApprovalLog[]    @relation("RequisitionApprovalActor")
+  recordedRequisitionPayments RequisitionPayment[]        @relation("RequisitionPaymentRecorder")
+  createdAnnouncements        Announcement[]              @relation("AnnouncementCreator")
+  announcementRecipients      AnnouncementRecipient[]     @relation("AnnouncementRecipientUser")
+  createdInstitutionalEvents  InstitutionalEvent[]        @relation("InstitutionalEventCreator")
+  eventRecipients             EventRecipient[]            @relation("EventRecipientUser")
+  eventApprovalLogs           InstitutionalEventLog[]     @relation("InstitutionalEventActor")
+  recordedEventPayments       InstitutionalEventPayment[] @relation("InstitutionalEventPaymentRecorder")
+  inAppNotifications          InAppNotification[]
+  financeDocuments            FinanceDocument[]           @relation("FinanceDocumentUploader")
+  financeReports              FinanceReport[]             @relation("FinanceReportGenerator")
 
   recordedFeePayments FeePayment[] @relation("FeePaymentRecorder")
   issuedFeeReceipts   FeeReceipt[] @relation("FeeReceiptIssuer")
@@ -100,6 +120,7 @@ model Student {
   applicationId  String?                @unique @map("application_id") @db.VarChar(36)
   application    Application?           @relation(fields: [applicationId], references: [id], onDelete: SetNull)
   feeAccounts    StudentFeeAccount[]
+  feeStructures  FeeStructure[]
 
   @@index([status])
   @@map("student")
@@ -327,13 +348,24 @@ model AssignmentSubmission {
   @@map("assignment_submissions")
 }
 
+enum FeeCategory {
+  TUITION
+  REGISTRATION
+  EXAMINATION
+  LIBRARY
+  ACCOMMODATION
+  OTHER
+}
+
 model FeeStructure {
   id               String             @id @default(uuid())
   name             String             @db.VarChar(150)
   description      String?            @db.VarChar(500)
+  category         FeeCategory        @default(OTHER)
   amount           Decimal            @db.Decimal(12, 2)
   academicPeriodId String             @map("academic_period_id")
   programId        String?            @map("program_id")
+  studentId        String?            @map("student_id") @db.VarChar(36)
   status           FeeStructureStatus @default(ACTIVE)
   dueDate          DateTime?          @map("due_date")
   createdAt        DateTime           @default(now()) @map("created_at")
@@ -341,11 +373,14 @@ model FeeStructure {
 
   academicPeriod AcademicPeriod      @relation(fields: [academicPeriodId], references: [id])
   program        Program?            @relation(fields: [programId], references: [id], onDelete: SetNull)
+  student        Student?            @relation(fields: [studentId], references: [id], onDelete: Cascade)
   accounts       StudentFeeAccount[]
 
   @@index([academicPeriodId])
   @@index([programId])
+  @@index([studentId])
   @@index([status])
+  @@index([category])
   @@map("fee_structures")
 }
 
@@ -399,6 +434,7 @@ model FeeReceipt {
   id            String   @id @default(uuid())
   paymentId     String   @unique @map("payment_id")
   receiptNumber String   @unique @map("receipt_number") @db.VarChar(50)
+  category      FeeCategory @default(OTHER)
   issuedAt      DateTime @default(now()) @map("issued_at")
   issuedById    String   @map("issued_by_id")
 
@@ -407,7 +443,67 @@ model FeeReceipt {
 
   @@index([issuedById])
   @@index([issuedAt])
+  @@index([category, issuedAt])
   @@map("fee_receipts")
+}
+
+enum FinanceDocumentCategory {
+  BANK_STATEMENT
+  BUDGET
+  FEE_SCHEDULE
+  INVOICE
+  PAYMENT_SUPPORT
+  AUDIT
+  OTHER
+}
+
+enum FinanceDocumentStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+model FinanceDocument {
+  id           String                 @id @default(uuid()) @db.VarChar(36)
+  title        String                 @db.VarChar(180)
+  description  String?                @db.VarChar(1000)
+  category     FinanceDocumentCategory
+  originalName String                 @map("original_name") @db.VarChar(255)
+  storageKey   String                 @unique @map("storage_key") @db.VarChar(500)
+  mimeType     String                 @map("mime_type") @db.VarChar(120)
+  sizeBytes    Int                    @map("size_bytes")
+  status       FinanceDocumentStatus  @default(ACTIVE)
+  archivedAt   DateTime?              @map("archived_at")
+  uploadedById String                 @map("uploaded_by_id")
+  uploadedBy   User                   @relation("FinanceDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt    DateTime               @default(now()) @map("created_at")
+  updatedAt    DateTime               @updatedAt @map("updated_at")
+
+  @@index([category, status, createdAt])
+  @@index([uploadedById, createdAt])
+  @@map("finance_documents")
+}
+
+enum FinanceReportCategory {
+  COLLECTIONS
+  BALANCES
+  PAYMENT_METHODS
+  REQUISITIONS
+}
+
+model FinanceReport {
+  id            String                @id @default(uuid()) @db.VarChar(36)
+  title         String                @db.VarChar(180)
+  category      FinanceReportCategory
+  periodFrom    DateTime?             @map("period_from")
+  periodTo      DateTime?             @map("period_to")
+  data          Json
+  generatedById String                @map("generated_by_id")
+  generatedBy   User                  @relation("FinanceReportGenerator", fields: [generatedById], references: [id], onDelete: Restrict)
+  createdAt     DateTime              @default(now()) @map("created_at")
+
+  @@index([category, createdAt])
+  @@index([generatedById, createdAt])
+  @@map("finance_reports")
 }
 
 model Intake {
@@ -857,6 +953,109 @@ enum RecordApprovalAction {
   REVERTED_TO_HEAD_OF_HOSOM
 }
 
+enum RequisitionCategory {
+  GOODS
+  SERVICES
+  TRAVEL
+  REIMBURSEMENT
+  UTILITIES
+  POLICY_CHANGE
+  ACADEMIC
+  COMMUNICATION
+  OTHER
+}
+
+enum RequisitionStatus {
+  DRAFT
+  PENDING_DIRECTOR
+  DIRECTOR_RETURNED
+  PENDING_FINANCE
+  FINANCE_RETURNED
+  FINANCE_REVIEWED
+  PARTIALLY_PAID
+  APPROVED
+  PAID
+  REJECTED
+}
+
+enum RequisitionAction {
+  SUBMITTED
+  APPROVED
+  RETURNED
+  REJECTED
+  FINANCE_APPROVED
+  PAYMENT_RECORDED
+}
+
+enum RequisitionDocumentType {
+  SUPPORTING
+  QUOTE
+  INVOICE
+}
+
+enum CommunicationAudience {
+  ALL_USERS
+  STUDENTS
+  STAFF
+  SPECIFIC_USERS
+}
+
+enum InstitutionalEventCategory {
+  ACADEMIC
+  STUDENT
+  STAFF
+  GRADUATION
+  GENERAL
+  OTHER
+}
+
+enum AnnouncementCategory {
+  ACADEMIC_RESULTS
+  ACADEMIC_CALENDAR
+  POLICY_CHANGE
+  GENERAL
+  STAFF
+  GRADUATION
+  FINANCE
+  OTHER
+}
+
+enum AnnouncementStatus {
+  PUBLISHED
+  ARCHIVED
+}
+
+enum InstitutionalEventStatus {
+  DRAFT
+  PENDING_DIRECTOR
+  DIRECTOR_RETURNED
+  PENDING_FINANCE
+  FINANCE_RETURNED
+  FINANCE_REVIEWED
+  SCHEDULED
+  PARTIALLY_PAID
+  COMPLETED
+  CANCELLED
+  REJECTED
+}
+
+enum InstitutionalEventAction {
+  SUBMITTED
+  APPROVED
+  RETURNED
+  REJECTED
+  FINANCE_APPROVED
+  PAYMENT_RECORDED
+  COMPLETED
+  CANCELLED
+}
+
+enum InAppNotificationType {
+  ANNOUNCEMENT
+  EVENT
+  WORKFLOW
+}
+
 model Record {
   id            String              @id @default(uuid()) @db.VarChar(36)
   title         String              @db.VarChar(255)
@@ -912,4 +1111,238 @@ model RecordDocument {
 
   @@index([recordId])
   @@map("record_documents")
+}
+
+model Requisition {
+  id                  String              @id @default(uuid()) @db.VarChar(36)
+  requestNumber       String              @unique @map("request_number") @db.VarChar(40)
+  title               String              @db.VarChar(180)
+  description         String              @db.Text
+  category            RequisitionCategory
+  requiresPayment     Boolean             @default(true) @map("requires_payment")
+  amount              Decimal             @default(0) @db.Decimal(12, 2)
+  amountPaid          Decimal             @default(0) @map("amount_paid") @db.Decimal(12, 2)
+  beneficiaryName     String?             @map("beneficiary_name") @db.VarChar(180)
+  destinationProvider String?             @map("destination_provider") @db.VarChar(120)
+  destinationAccount  String?             @map("destination_account") @db.VarChar(120)
+  status              RequisitionStatus   @default(DRAFT)
+  requestedById       String              @map("requested_by_id")
+  submittedAt         DateTime?           @map("submitted_at")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+
+  requestedBy  User                     @relation("RequisitionRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  documents    RequisitionDocument[]
+  approvalLogs RequisitionApprovalLog[]
+  payments     RequisitionPayment[]
+  announcement Announcement?
+
+  @@index([status, createdAt])
+  @@index([requestedById, createdAt])
+  @@map("requisitions")
+}
+
+model RequisitionDocument {
+  id            String                  @id @default(uuid()) @db.VarChar(36)
+  requisitionId String                  @map("requisition_id") @db.VarChar(36)
+  documentType  RequisitionDocumentType @default(SUPPORTING) @map("document_type")
+  originalName  String                  @map("original_name") @db.VarChar(255)
+  storageKey    String                  @unique @map("storage_key") @db.VarChar(500)
+  mimeType      String                  @map("mime_type") @db.VarChar(120)
+  sizeBytes     Int                     @map("size_bytes")
+  uploadedAt    DateTime                @default(now()) @map("uploaded_at")
+
+  requisition Requisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
+
+  @@index([requisitionId, uploadedAt])
+  @@map("requisition_documents")
+}
+
+model RequisitionApprovalLog {
+  id            String            @id @default(uuid()) @db.VarChar(36)
+  requisitionId String            @map("requisition_id") @db.VarChar(36)
+  actorId       String            @map("actor_id")
+  actorRole     Role              @map("actor_role")
+  action        RequisitionAction
+  fromStatus    RequisitionStatus @map("from_status")
+  toStatus      RequisitionStatus @map("to_status")
+  note          String?           @db.Text
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  requisition Requisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
+  actor       User        @relation("RequisitionApprovalActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([requisitionId, createdAt])
+  @@index([actorId])
+  @@map("requisition_approval_logs")
+}
+
+model RequisitionPayment {
+  id                  String           @id @default(uuid()) @db.VarChar(36)
+  requisitionId       String           @map("requisition_id") @db.VarChar(36)
+  amount              Decimal          @db.Decimal(12, 2)
+  method              FeePaymentMethod
+  reference           String?          @unique @db.VarChar(100)
+  notes               String?          @db.VarChar(500)
+  paidAt              DateTime         @default(now()) @map("paid_at")
+  recordedById        String           @map("recorded_by_id")
+  receiptOriginalName String?          @map("receipt_original_name") @db.VarChar(255)
+  receiptStorageKey   String?          @map("receipt_storage_key") @db.VarChar(500)
+  receiptMimeType     String?          @map("receipt_mime_type") @db.VarChar(120)
+  receiptSizeBytes    Int?             @map("receipt_size_bytes")
+  createdAt           DateTime         @default(now()) @map("created_at")
+
+  requisition Requisition @relation(fields: [requisitionId], references: [id], onDelete: Restrict)
+  recordedBy  User        @relation("RequisitionPaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([requisitionId, paidAt])
+  @@index([recordedById])
+  @@map("requisition_payments")
+}
+
+model Announcement {
+  id            String                @id @default(uuid()) @db.VarChar(36)
+  title         String                @db.VarChar(180)
+  body          String                @db.Text
+  category      AnnouncementCategory
+  audience      CommunicationAudience
+  status        AnnouncementStatus    @default(PUBLISHED)
+  createdById   String                @map("created_by_id")
+  requisitionId String?               @unique @map("requisition_id") @db.VarChar(36)
+  publishedAt   DateTime              @default(now()) @map("published_at")
+  expiresAt     DateTime?             @map("expires_at")
+  createdAt     DateTime              @default(now()) @map("created_at")
+  updatedAt     DateTime              @updatedAt @map("updated_at")
+
+  createdBy   User                    @relation("AnnouncementCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  requisition Requisition?            @relation(fields: [requisitionId], references: [id], onDelete: SetNull)
+  recipients  AnnouncementRecipient[]
+
+  @@index([status, publishedAt])
+  @@index([category, publishedAt])
+  @@index([createdById, createdAt])
+  @@map("announcements")
+}
+
+model AnnouncementRecipient {
+  id             String   @id @default(uuid()) @db.VarChar(36)
+  announcementId String   @map("announcement_id") @db.VarChar(36)
+  userId         String   @map("user_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  announcement Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  user         User         @relation("AnnouncementRecipientUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([announcementId, userId])
+  @@index([userId, createdAt])
+  @@map("announcement_recipients")
+}
+
+model InstitutionalEvent {
+  id                       String                     @id @default(uuid()) @db.VarChar(36)
+  title                    String                     @db.VarChar(180)
+  description              String                     @db.Text
+  location                 String                     @db.VarChar(255)
+  spoc                     String                     @db.VarChar(180)
+  startsAt                 DateTime                   @map("starts_at")
+  endsAt                   DateTime?                  @map("ends_at")
+  category                 InstitutionalEventCategory @default(GENERAL)
+  audience                 CommunicationAudience
+  requiresDirectorApproval Boolean                    @default(true) @map("requires_director_approval")
+  requiresPayment          Boolean                    @default(false) @map("requires_payment")
+  amount                   Decimal                    @default(0) @db.Decimal(12, 2)
+  amountPaid               Decimal                    @default(0) @map("amount_paid") @db.Decimal(12, 2)
+  beneficiaryName          String?                    @map("beneficiary_name") @db.VarChar(180)
+  destinationProvider      String?                    @map("destination_provider") @db.VarChar(120)
+  destinationAccount       String?                    @map("destination_account") @db.VarChar(120)
+  status                   InstitutionalEventStatus   @default(DRAFT)
+  createdById              String                     @map("created_by_id")
+  submittedAt              DateTime?                  @map("submitted_at")
+  createdAt                DateTime                   @default(now()) @map("created_at")
+  updatedAt                DateTime                   @updatedAt @map("updated_at")
+
+  createdBy    User                        @relation("InstitutionalEventCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  recipients   EventRecipient[]
+  approvalLogs InstitutionalEventLog[]
+  payments     InstitutionalEventPayment[]
+
+  @@index([status, startsAt])
+  @@index([category, startsAt])
+  @@index([createdById, createdAt])
+  @@index([audience, startsAt])
+  @@map("institutional_events")
+}
+
+model EventRecipient {
+  id        String   @id @default(uuid()) @db.VarChar(36)
+  eventId   String   @map("event_id") @db.VarChar(36)
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  event InstitutionalEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User               @relation("EventRecipientUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId])
+  @@index([userId, createdAt])
+  @@map("event_recipients")
+}
+
+model InstitutionalEventLog {
+  id         String                   @id @default(uuid()) @db.VarChar(36)
+  eventId    String                   @map("event_id") @db.VarChar(36)
+  actorId    String                   @map("actor_id")
+  actorRole  Role                     @map("actor_role")
+  action     InstitutionalEventAction
+  fromStatus InstitutionalEventStatus @map("from_status")
+  toStatus   InstitutionalEventStatus @map("to_status")
+  note       String?                  @db.Text
+  createdAt  DateTime                 @default(now()) @map("created_at")
+
+  event InstitutionalEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  actor User               @relation("InstitutionalEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([eventId, createdAt])
+  @@index([actorId])
+  @@map("institutional_event_logs")
+}
+
+model InstitutionalEventPayment {
+  id                  String           @id @default(uuid()) @db.VarChar(36)
+  eventId             String           @map("event_id") @db.VarChar(36)
+  amount              Decimal          @db.Decimal(12, 2)
+  method              FeePaymentMethod
+  reference           String?          @unique @db.VarChar(100)
+  notes               String?          @db.VarChar(500)
+  paidAt              DateTime         @default(now()) @map("paid_at")
+  recordedById        String           @map("recorded_by_id")
+  receiptOriginalName String           @map("receipt_original_name") @db.VarChar(255)
+  receiptStorageKey   String           @unique @map("receipt_storage_key") @db.VarChar(500)
+  receiptMimeType     String           @map("receipt_mime_type") @db.VarChar(120)
+  receiptSizeBytes    Int              @map("receipt_size_bytes")
+  createdAt           DateTime         @default(now()) @map("created_at")
+
+  event      InstitutionalEvent @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  recordedBy User               @relation("InstitutionalEventPaymentRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([eventId, paidAt])
+  @@index([recordedById])
+  @@map("institutional_event_payments")
+}
+
+model InAppNotification {
+  id         String                @id @default(uuid()) @db.VarChar(36)
+  userId     String                @map("user_id")
+  title      String                @db.VarChar(180)
+  message    String                @db.Text
+  type       InAppNotificationType
+  entityType String?               @map("entity_type") @db.VarChar(40)
+  entityId   String?               @map("entity_id") @db.VarChar(36)
+  href       String?               @db.VarChar(255)
+  readAt     DateTime?             @map("read_at")
+  createdAt  DateTime              @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("in_app_notifications")
 }

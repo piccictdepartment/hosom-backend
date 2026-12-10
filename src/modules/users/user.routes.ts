@@ -4,6 +4,7 @@ import { Router } from "express";
 import { validate } from "../../middleware/validate.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { uploadDocumentFile } from "../../middleware/upload.js";
 
 import { userController } from "./user.controller.js";
 
@@ -12,15 +13,22 @@ import {
   getUserSchema,
   listUsersSchema,
   updateUserSchema,
+  updateMyProfileSchema,
 } from "./user.validation.js";
 
 export const userRouter = Router();
 
-// Protect all user management endpoints.
-userRouter.use(
-  authenticate,
-  authorize("SYSTEM_ADMIN", "ADMINISTRATION")
+userRouter.use(authenticate);
+
+userRouter.get("/me", userController.getMyProfile);
+userRouter.patch("/me", validate(updateMyProfileSchema), userController.updateMyProfile);
+userRouter.get("/me/profile-image", userController.getMyProfileImage);
+userRouter.post(
+  "/me/profile-image",
+  uploadDocumentFile("file"),
+  userController.uploadMyProfileImage,
 );
+userRouter.use(authorize("SYSTEM_ADMIN", "ADMINISTRATION"));
 
 // Create a user.
 userRouter.post(

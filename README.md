@@ -49,6 +49,8 @@ JWT_SECRET=generate-a-unique-random-secret-of-at-least-32-characters
 JWT_EXPIRES=7d
 SESSION_IDLE_TIMEOUT_MS=1800000
 TEST_DATABASE_URL=mysql://your_user:your_password@127.0.0.1:3306/hosom_db_test
+RESEND_API_KEY=
+ADMISSIONS_FROM_EMAIL=
 
 CORS_ORIGINS=http://localhost:5173,http://localhost:3000
 RATE_LIMIT_MAX=100
@@ -162,8 +164,10 @@ All responses use a standard JSON envelope: successful responses contain `{ "suc
 | Learning materials | `GET/POST /api/materials`, `GET/PATCH/DELETE /api/materials/:id`, `PATCH /api/materials/:id/metadata`, `PATCH /api/materials/:id/status`, `GET/POST /api/courses/:courseId/materials`, `GET/POST /api/courses/:courseId/units` | Course assignment and enrolment checks enforced; metadata/text/URL only, no binary storage adapter |
 | Assignments | `GET/POST /api/assignments`, `GET/PATCH/DELETE /api/assignments/:id`, `PATCH /api/assignments/:id/status`, `GET/POST /api/courses/:courseId/assignments` | Course assignment and enrolment checks enforced |
 | Submissions | `POST /api/assignments/:id/submissions`, `GET /api/assignments/:id/submissions/me`, `GET /api/assignments/:id/submissions`, `GET /api/submissions/:submissionId`, `PATCH /api/submissions/:submissionId/grade`, `PATCH /api/submissions/:submissionId/status` | Student owns own submission; assigned lecturer/authorized reviewers manage marking |
+| Admissions workflow | `GET/PATCH /api/admissions/applications`, `GET/POST /api/admissions/selection-batches`, `POST /api/admissions/selection-batches/:batchId/{submit,approval,finalise,notifications,forward-to-enrolment}`, `POST /api/admissions/enrol` | Secretariat manages applications, selections, finalization and enrolment; Head of Programs approves selection batches |
 
 For request bodies, access details and Postman tests, see `docs/api-requirements-mapping.md` and `docs/postman-testing-guide.md`.
+Admission notifications use Resend. Set `RESEND_API_KEY` and a verified sender address in `ADMISSIONS_FROM_EMAIL`; notifications remain queued until both are configured.
 ## Project Architecture
 
 The backend follows a clean, layered architectural structure:

@@ -1,6 +1,6 @@
 # HOSOM HELMS API architecture — Phase 1
 
-The backend is a modular Express 5 / TypeScript API using Prisma 7 and MySQL. The Phase 1 feature modules include authentication, users, students, programmes, courses, enrolments, learning materials, assignments and submissions.
+The backend is a modular Express 5 / TypeScript API using Prisma 7 and MySQL. Feature modules include authentication, users, students, admissions and enrolment, programmes, courses, learning materials, assignments and submissions, requisitions, the archive, reports, communications and in-app notifications.
 
 ## Request flow
 
@@ -24,7 +24,7 @@ Public staff registration is disabled. `POST /api/auth/register` requires `SYSTE
 
 The application and Prisma CLI read `DATABASE_URL`. Automated integration tests require a separate `TEST_DATABASE_URL` whose database name ends in `_test`; tests refuse to run against the application database. Demo seeding clears sample tables and is only for a disposable local database.
 
-The supplied migration directory currently contains the initial users-table migration only, while the Prisma schema includes the wider Phase 1 model set. `npm run db:sync` is provided for local disposable development databases. Before production, generate and review a complete migration history from the current schema on the Windows development environment and verify it against a fresh test database.
+The supplied migration directory contains the initial users-table migration; additive SQL for Finance fee scope, requisitions and communications is maintained in `prisma/manual-migrations/`. Apply each manual migration to the appropriate database before deploying dependent code. `npm run db:sync` is for local disposable development databases. Before production, generate and review a complete migration history from the current schema and verify it against a fresh test database.
 
 ## Error and response contract
 
@@ -35,4 +35,4 @@ Success responses use `{ success: true, data, meta? }`. Errors use `{ success: f
 - Binary upload/object storage is not connected; learning material endpoints currently persist metadata, text, URLs and storage keys.
 - Fine-grained database-backed permissions and a complete audit-log subsystem are not implemented in this phase.
 - Password reset tokens are generated and validated, but production email delivery is not configured.
-- Dashboard aggregate endpoints and several SRS modules (finance, results, exams, notifications, reports, admissions applications and attendance) remain outside the implemented Phase 1 API.
+- Non-Secretariat dashboards and several SRS modules (results, exams and attendance) remain outside the implemented API. Finance fee accounts, requisitions, the Secretariat archive and reports, institutional announcements/events and account-scoped in-app notifications are connected. Admission email delivery uses the configured Resend sender.

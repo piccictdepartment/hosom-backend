@@ -1,6 +1,7 @@
 
 import { randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
+import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import type { z } from "zod";
@@ -476,12 +477,38 @@ export const feeService = {
       const students = await tx.student.findMany({
         where: {
           status: "ACTIVE",
-          ...(feeStructure.studentId
-            ? { id: feeStructure.studentId }
-            : {}),
-          ...(feeStructure.program
-            ? { program: feeStructure.program.name }
-            : {}),
+          OR: [
+            {
+              programEnrollments: {
+                some: {
+                  academicPeriodId: feeStructure.academicPeriodId,
+                  status: { in: ["ACTIVE", "PROVISIONAL"] },
+                  ...(feeStructure.programId
+                    ? { programId: feeStructure.programId }
+                    : {}),
+                },
+              },
+            },
+            {
+              enrollments: {
+                some: {
+                  status: "ACTIVE",
+                  ...(feeStructure.programId
+                    ? { course: { programId: feeStructure.programId } }
+                    : {}),
+                  OR: [
+                    { academicPeriodId: feeStructure.academicPeriodId },
+                    {
+                      academicPeriodId: null,
+                      course: {
+                        academicPeriodId: feeStructure.academicPeriodId,
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
         },
         select: {
           id: true,
@@ -704,6 +731,55 @@ export const feeService = {
         },
       };
     });
+  },
+
+  async assignFeesForProgramEnrollment(
+    tx: Prisma.TransactionClient,
+    input: {
+      studentId: string;
+      programId: string;
+      academicPeriodId: string;
+    },
+  ) {
+    const structures = await tx.feeStructure.findMany({
+      where: {
+        academicPeriodId: input.academicPeriodId,
+        status: "ACTIVE",
+        OR: [{ programId: input.programId }, { programId: null }],
+      },
+      select: {
+        id: true,
+        amount: true,
+      },
+    });
+
+    if (structures.length === 0) return [];
+
+    const existing = await tx.studentFeeAccount.findMany({
+      where: {
+        studentId: input.studentId,
+        feeStructureId: { in: structures.map((s) => s.id) },
+      },
+      select: { feeStructureId: true },
+    });
+
+    const existingIds = new Set(existing.map((e) => e.feeStructureId));
+    const toCreate = structures.filter((s) => !existingIds.has(s.id));
+
+    if (toCreate.length > 0) {
+      await tx.studentFeeAccount.createMany({
+        data: toCreate.map((s) => ({
+          studentId: input.studentId,
+          feeStructureId: s.id,
+          amountDue: s.amount,
+          amountPaid: 0,
+          balance: s.amount,
+          status: "OPEN",
+        })),
+      });
+    }
+
+    return toCreate;
   },
 
   async remove(id: string) {

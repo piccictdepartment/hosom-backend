@@ -115,6 +115,7 @@ model Student {
   yearOfStudy    Int?
   submissions    AssignmentSubmission[]
   enrollments    Enrollment[]
+  programEnrollments ProgramEnrollment[]
   user           User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
   applicationId  String?                @unique @map("application_id") @db.VarChar(36)
   application    Application?           @relation(fields: [applicationId], references: [id], onDelete: SetNull)
@@ -135,9 +136,10 @@ model Program {
   isActive      Boolean        @default(true) @map("is_active")
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @updatedAt @map("updated_at")
-  courses       Course[]
-  hopPrograms   HopProgram[]   @relation("ProgramReference")
-  feeStructures FeeStructure[]
+  courses            Course[]
+  hopPrograms        HopProgram[]        @relation("ProgramReference")
+  feeStructures      FeeStructure[]
+  programEnrollments ProgramEnrollment[]
 
   @@map("programs")
 }
@@ -152,9 +154,10 @@ model AcademicPeriod {
   isCurrent     Boolean        @default(false) @map("is_current")
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @updatedAt @map("updated_at")
-  courses       Course[]
-  enrollments   Enrollment[]
-  feeStructures FeeStructure[]
+  courses            Course[]
+  enrollments        Enrollment[]
+  programEnrollments ProgramEnrollment[]
+  feeStructures      FeeStructure[]
 
   @@map("academic_periods")
 }
@@ -198,21 +201,50 @@ model CourseLecturer {
   @@map("course_lecturers")
 }
 
-model Enrollment {
-  id               String           @id @default(uuid())
-  studentId        String           @map("student_id") @db.VarChar(36)
-  courseId         String           @map("course_id")
-  academicPeriodId String?          @map("academic_period_id")
-  status           EnrollmentStatus @default(ACTIVE)
-  enrolledAt       DateTime         @default(now()) @map("enrolled_at")
-  completedAt      DateTime?        @map("completed_at")
-  academicPeriod   AcademicPeriod?  @relation(fields: [academicPeriodId], references: [id])
-  course           Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  student          Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+enum ProgramEnrollmentStatus {
+  PROVISIONAL
+  ACTIVE
+  COMPLETED
+  WITHDRAWN
+}
 
-  @@unique([studentId, courseId], map: "enrollments_student_course_unique")
+model ProgramEnrollment {
+  id                String                  @id @default(uuid()) @db.VarChar(36)
+  studentId         String                  @map("student_id") @db.VarChar(36)
+  programId         String                  @map("program_id")
+  academicPeriodId  String                  @map("academic_period_id")
+  status            ProgramEnrollmentStatus @default(ACTIVE)
+  enrolledAt        DateTime                @default(now()) @map("enrolled_at")
+  completedAt       DateTime?               @map("completed_at")
+  student           Student                 @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  program           Program                 @relation(fields: [programId], references: [id], onDelete: Cascade)
+  academicPeriod    AcademicPeriod          @relation(fields: [academicPeriodId], references: [id], onDelete: Cascade)
+  courseEnrollments Enrollment[]
+
+  @@unique([studentId, programId, academicPeriodId], map: "program_enrollments_student_program_period_unique")
+  @@index([programId, status], map: "program_enrollments_program_status_idx")
+  @@index([academicPeriodId], map: "program_enrollments_academic_period_id_fkey")
+  @@map("program_enrollments")
+}
+
+model Enrollment {
+  id                  String             @id @default(uuid())
+  studentId           String             @map("student_id") @db.VarChar(36)
+  courseId            String             @map("course_id")
+  academicPeriodId    String?            @map("academic_period_id")
+  programEnrollmentId String?            @map("program_enrollment_id") @db.VarChar(36)
+  status              EnrollmentStatus   @default(ACTIVE)
+  enrolledAt          DateTime           @default(now()) @map("enrolled_at")
+  completedAt         DateTime?          @map("completed_at")
+  academicPeriod      AcademicPeriod?    @relation(fields: [academicPeriodId], references: [id])
+  course              Course             @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  student             Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  programEnrollment   ProgramEnrollment? @relation(fields: [programEnrollmentId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, courseId, academicPeriodId], map: "enrollments_student_course_period_unique")
   @@index([courseId, status], map: "enrollments_course_status_idx")
   @@index([academicPeriodId], map: "enrollments_academic_period_id_fkey")
+  @@index([programEnrollmentId], map: "enrollments_program_enrollment_id_fkey")
   @@map("enrollments")
 }
 

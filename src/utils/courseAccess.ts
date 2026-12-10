@@ -40,9 +40,11 @@ export async function requireStudentForUser(userId: string) {
 
 /** Checks whether a student is actively enrolled in the given course. */
 export async function isStudentEnrolledInCourse(studentId: string, courseId: string): Promise<boolean> {
-  const enrollment = await prisma.enrollment.findUnique({
+  const enrollment = await prisma.enrollment.findFirst({
     where: {
-      studentId_courseId: { studentId, courseId },
+      studentId,
+      courseId,
+      status: "ACTIVE",
     },
     select: { status: true },
   });

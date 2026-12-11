@@ -9,6 +9,8 @@ import { LOGO_CID } from "../mailer.js";
 export const SCHOOL = "Hope School of Ministry";
 export const ORG = "Pentecost International Christian Centre";
 
+//djdk
+
 const COLORS = {
   navy: "#061a38",
   blue: "#2563eb",

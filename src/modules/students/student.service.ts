@@ -1,7 +1,8 @@
-import { randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
+import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
+import { notifyAccountCreated } from "../../integrations/email/notifications.js";
 import { Prisma, type StudentStatus } from "../../generated/prisma/client.js";
 import { authService } from "../auth/auth.service.js";
 import type { AuthSessionContext } from "../auth/auth.types.js";
@@ -136,8 +137,20 @@ export const studentService = {
   },
 
   async createByAdmin(input: AdminCreateStudentInput) {
-    const rawPassword = input.password || randomBytes(16).toString("hex");
-    return createStudentRecord({ ...input, password: rawPassword });
+    const rawPassword = input.password || generateTemporaryPassword();
+    const created = await createStudentRecord({ ...input, password: rawPassword });
+
+    // Issue the login details to the new student's mailbox.
+    notifyAccountCreated({
+      email: created.user.email,
+      firstName: created.user.firstName,
+      surname: created.user.surname,
+      role: created.user.role,
+      password: rawPassword,
+      studentNumber: created.student.studentNumber,
+    });
+
+    return created;
   },
 
   async list(query: ListStudentsQuery) {

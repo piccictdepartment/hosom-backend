@@ -1,5 +1,9 @@
 
 import { Router } from "express";
+import { maintenanceGuard } from "../middleware/maintenance.js";
+import { auditTrail } from "../modules/audit-logs/audit.service.js";
+import { auditRouter } from "../modules/audit-logs/audit.routes.js";
+import { adminMounts } from "../modules/system-admin/admin.routes.js";
 import admissionRouter from "../modules/Admissions/admission.routes.js";
 import { authRouter } from "../modules/auth/auth.routes.js";
 import { userRouter } from "../modules/users/user.routes.js";
@@ -16,28 +20,59 @@ import {
   submissionRouter,
 } from "../modules/assignments/assignment.routes.js";
 
-import { uploadRouter } from "../modules/uploads/upload.routes.js";
+// TODO: restore once src/modules/uploads is pushed (was ignored by .gitignore)
+// import { uploadRouter } from "../modules/uploads/upload.routes.js";
 import { recordRouter } from "../modules/records/record.routes.js";
 import { paymentRouter } from "../modules/payments/payment.routes.js";
+import { liveClassRouter } from "../modules/live-classes/liveClass.routes.js";
+import { lecturerRouter } from "../modules/lecturers/lecturer.routes.js";
+import { academicPeriodRouter } from "../modules/academic-periods/academicPeriod.routes.js";
+import { academicYearRouter } from "../modules/academic-years/academicYear.routes.js";
+import { learningRouter } from "../modules/learning/learning.routes.js";
+import { fileRouter } from "../modules/files/file.routes.js";
+import { assessmentRouter, attemptRouter } from "../modules/assessments/assessment.routes.js";
 
 export const apiRouter = Router();
 
-apiRouter.use("/auth", authRouter);
-apiRouter.use("/users", userRouter);
-apiRouter.use("/programs", programRouter);
-apiRouter.use("/courses", courseRouter);
-apiRouter.use("/hop-programs", hopProgramRouter);
-apiRouter.use("/hop-courses", hopCourseRouter);
-apiRouter.use("/enrollments", enrollmentRouter);
-apiRouter.use("/students", studentRouter);
-apiRouter.use("/materials", materialRouter);
-apiRouter.use("/assignments", assignmentRouter);
-apiRouter.use("/submissions", submissionRouter);
-apiRouter.use("/courses/:courseId", courseMaterialRouter);
-apiRouter.use("/courses/:courseId", courseAssignmentRouter);
-apiRouter.use("/payments", paymentRouter);
-apiRouter.use("/admissions", admissionRouter);
+/** Every mounted router, in order. Also read by the permission matrix. */
+export const apiMounts = [
+  ["/auth", authRouter],
+  ["/users", userRouter],
+  ["/programs", programRouter],
+  ["/courses", courseRouter],
+  ["/hop-programs", hopProgramRouter],
+  ["/hop-courses", hopCourseRouter],
+  ["/enrollments", enrollmentRouter],
+  ["/students", studentRouter],
+  ["/materials", materialRouter],
+  ["/assignments", assignmentRouter],
+  ["/submissions", submissionRouter],
+  ["/courses/:courseId", courseMaterialRouter],
+  ["/courses/:courseId", courseAssignmentRouter],
+  ["/payments", paymentRouter],
+  ["/admissions", admissionRouter],
+  ["/live-classes", liveClassRouter],
+  ["/lecturers", lecturerRouter],
+  ["/academic-periods", academicPeriodRouter],
+  ["/academic-years", academicYearRouter],
+  ["/learning", learningRouter],
+  // Multiple-choice quizzes and exams, and students' sittings of them.
+  ["/assessments", assessmentRouter],
+  ["/assessment-attempts", attemptRouter],
+  // Authenticated downloads for course materials, assignment briefs and submissions.
+  ["/uploads", fileRouter],
+  ["/records", recordRouter],
+  ["/audit-logs", auditRouter],
+  ...adminMounts,
+] as const satisfies ReadonlyArray<readonly [string, Router]>;
 
-apiRouter.use("/uploads", uploadRouter);
-apiRouter.use("/records", recordRouter);
+// Maintenance mode and the audit trail apply to every API route.
+apiRouter.use(maintenanceGuard);
+apiRouter.use(auditTrail);
 
+// TODO: restore once src/modules/uploads is pushed (was ignored by .gitignore)
+// apiRouter.use("/uploads", uploadRouter);
+
+for (const [path, router] of apiMounts) {
+  apiRouter.use(path, router);
+}

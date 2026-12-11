@@ -1,7 +1,8 @@
 
-import { randomBytes } from "node:crypto";
 import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
+import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
+import { notifyAccountCreated } from "../../integrations/email/notifications.js";
 import { userRepository } from "./user.repository.js";
 import type {
   ListUsersInput,
@@ -27,16 +28,26 @@ export const userService = {
     } = input;
 
     // Generate a temporary password when none is supplied.
-    const passwordToHash =
-      password ?? randomBytes(16).toString("hex");
+    const passwordToHash = password ?? generateTemporaryPassword();
 
     const passwordHash = await hashPassword(passwordToHash);
 
     try {
-      return await userRepository.create({
+      const user = await userRepository.create({
         ...userData,
         passwordHash,
       });
+
+      // Issue the login details to the new user's mailbox.
+      notifyAccountCreated({
+        email: user.email,
+        firstName: user.firstName,
+        surname: user.surname,
+        role: user.role,
+        password: passwordToHash,
+      });
+
+      return user;
     } catch (error) {
       if (
         typeof error === "object" &&

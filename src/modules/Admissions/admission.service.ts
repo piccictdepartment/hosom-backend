@@ -15,6 +15,11 @@ import type {
   IntakeStatus,
 } from "../../generated/prisma/client.js";
 import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import {
+  dispatchApplicationNotificationsInBackground,
+  queueApplicationReceivedEmail,
+} from "../../integrations/email/applicationNotification.service.js";
+import { notifyEnrolment } from "../../integrations/email/notifications.js";
 
 import type {
   CreateIntakeInput,
@@ -312,6 +317,13 @@ export const admissionService = {
       action: "APPLICATION_SUBMITTED",
       notes: "Candidate submitted an admission application",
     });
+
+    // Confirmation email is sent in the background; a mail failure never fails the submission.
+    try {
+      await queueApplicationReceivedEmail(application.id, application.email);
+    } catch (error) {
+      console.error(`Could not queue confirmation email for application ${application.id}`, error);
+    }
 
     return application;
   },
@@ -766,7 +778,9 @@ export const admissionService = {
       );
     }
 
-    return admissionRepository.transaction(async (tx) => {
+    const admissionNotificationIds: string[] = [];
+
+    const result = await admissionRepository.transaction(async (tx) => {
       const admissions: Array<{
         applicationId: string;
         userId: string;
@@ -917,8 +931,8 @@ export const admissionService = {
           },
         });
 
-        // Persist the notification for the notification/email worker.
-        await tx.applicationNotification.create({
+        // Persist the notification; it is emailed (with login details) once the transaction commits.
+        const admissionNotification = await tx.applicationNotification.create({
           data: {
             application: {
               connect: {
@@ -930,6 +944,7 @@ export const admissionService = {
             status: "PENDING",
           },
         });
+        admissionNotificationIds.push(admissionNotification.id);
 
         admissions.push({
           applicationId: application.id,
@@ -983,6 +998,10 @@ export const admissionService = {
         admissions,
       };
     });
+
+    dispatchApplicationNotificationsInBackground(admissionNotificationIds);
+
+    return result;
   },
 
   // --------------------------------------------------
@@ -992,8 +1011,9 @@ export const admissionService = {
 
   async enrolApplications(applicationIds: string[], actorId: string) {
     const uniqueIds = [...new Set(applicationIds)];
+    const enrolmentEmails: Array<{ studentId: string; academicPeriodId: string; programId: string }> = [];
 
-    return admissionRepository.transaction(async (tx) => {
+    const result = await admissionRepository.transaction(async (tx) => {
       const applications = await tx.application.findMany({
         where: {
           id: {
@@ -1095,6 +1115,12 @@ export const admissionService = {
             academicPeriodId: targetPeriod.id,
           });
 
+          enrolmentEmails.push({
+            studentId: application.student.id,
+            academicPeriodId: targetPeriod.id,
+            programId,
+          });
+
           const periodCourses = await tx.course.findMany({
             where: {
               programId,
@@ -1164,6 +1190,10 @@ export const admissionService = {
         applications: enrolled,
       };
     });
+
+    for (const enrolment of enrolmentEmails) notifyEnrolment(enrolment);
+
+    return result;
   },
 
   async uploadApplicationDocument(

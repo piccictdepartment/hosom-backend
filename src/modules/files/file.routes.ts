@@ -1,0 +1,104 @@
+import path from "node:path";
+import { Router, type RequestHandler } from "express";
+import { prisma } from "../../config/database.js";
+import { AppError } from "../../core/errors/AppError.js";
+import { authenticate } from "../../middleware/authenticate.js";
+import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import {
+  assertCourseTeachingAccess,
+  assertStudentEnrolled,
+  requireStudentForUser,
+} from "../../utils/courseAccess.js";
+import type { Role } from "../../generated/prisma/client.js";
+
+/**
+ * Authenticated download of course files stored by localStorageService.
+ * URLs look like /api/uploads/<category>/<generated-name>, so files saved by the
+ * materials and assignments modules resolve here with access checks per category.
+ */
+
+type ResolvedFile = { fileName: string; mimeType: string | null; allowDownload: boolean };
+
+async function resolveMaterial(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
+  const material = await prisma.learningMaterial.findFirst({
+    where: { OR: [{ storageKey }, { url: localStorageService.buildDownloadUrl(storageKey) }] },
+    select: { courseId: true, status: true, expiresAt: true, fileName: true, mimeType: true, allowDownload: true },
+  });
+  if (!material) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  if (role === "STUDENT") {
+    await assertStudentEnrolled(userId, material.courseId);
+    if (material.status !== "PUBLISHED" || (material.expiresAt && material.expiresAt <= new Date())) {
+      throw new AppError(403, "MATERIAL_UNAVAILABLE", "This learning material is not available");
+    }
+  } else {
+    await assertCourseTeachingAccess(userId, role, material.courseId, ["MEDIA"]);
+  }
+  return { fileName: material.fileName ?? path.basename(storageKey), mimeType: material.mimeType, allowDownload: role !== "STUDENT" || material.allowDownload };
+}
+
+async function resolveAssignment(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
+  const assignment = await prisma.assignment.findFirst({
+    where: { attachmentUrl: localStorageService.buildDownloadUrl(storageKey) },
+    select: { courseId: true, status: true, attachmentName: true },
+  });
+  if (!assignment) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  if (role === "STUDENT") {
+    await assertStudentEnrolled(userId, assignment.courseId);
+    if (assignment.status !== "PUBLISHED" && assignment.status !== "CLOSED") {
+      throw new AppError(403, "ASSIGNMENT_UNAVAILABLE", "This assignment is not available");
+    }
+  } else {
+    await assertCourseTeachingAccess(userId, role, assignment.courseId);
+  }
+  return { fileName: assignment.attachmentName ?? path.basename(storageKey), mimeType: null, allowDownload: true };
+}
+
+async function resolveSubmission(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
+  const submission = await prisma.assignmentSubmission.findFirst({
+    where: { attachmentUrl: localStorageService.buildDownloadUrl(storageKey) },
+    select: { studentId: true, attachmentName: true, attachmentMimeType: true, assignment: { select: { courseId: true } } },
+  });
+  if (!submission) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  if (role === "STUDENT") {
+    const student = await requireStudentForUser(userId);
+    if (student.id !== submission.studentId) throw new AppError(403, "FORBIDDEN", "You can only open your own submissions");
+  } else {
+    await assertCourseTeachingAccess(userId, role, submission.assignment.courseId);
+  }
+  return { fileName: submission.attachmentName ?? path.basename(storageKey), mimeType: submission.attachmentMimeType, allowDownload: true };
+}
+
+const resolvers: Record<string, (userId: string, role: Role, storageKey: string) => Promise<ResolvedFile>> = {
+  materials: resolveMaterial,
+  assignments: resolveAssignment,
+  submissions: resolveSubmission,
+};
+
+const download: RequestHandler = async (req, res) => {
+  const category = String(req.params.category);
+  const fileName = String(req.params.fileName);
+  const resolver = resolvers[category];
+  if (!resolver || !/^[a-zA-Z0-9-]+(\.[a-z0-9]{1,10})?$/.test(fileName)) {
+    throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  }
+  const storageKey = `${category}/${fileName}`;
+  const file = await resolver(req.user!.id, req.user!.role, storageKey);
+  const fullPath = await localStorageService.getReadableFilePath(storageKey);
+
+  const wantsDownload = req.query.download === "1";
+  if (wantsDownload && !file.allowDownload) {
+    throw new AppError(403, "DOWNLOAD_DISABLED", "Downloading this resource has been disabled by the lecturer");
+  }
+  if (file.mimeType) res.type(file.mimeType);
+  const safeName = file.fileName.replace(/["\r\n]/g, "");
+  res.setHeader(
+    "Content-Disposition",
+    `${wantsDownload ? "attachment" : "inline"}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+  );
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.sendFile(fullPath);
+};
+
+export const fileRouter = Router();
+fileRouter.get("/:category/:fileName", authenticate, download);

@@ -1,0 +1,256 @@
+import { prisma } from "../../config/database.js";
+import { AppError } from "../../core/errors/AppError.js";
+import type { SubmissionStatus } from "../../generated/prisma/client.js";
+import { assertStudentEnrolled, requireStudentForUser } from "../../utils/courseAccess.js";
+import { livePhase } from "../live-classes/liveClass.service.js";
+
+const lecturerSelect = {
+  isPrimary: true,
+  lecturer: { select: { id: true, firstName: true, surname: true, email: true } },
+} as const;
+
+function visibleMaterialWhere(now = new Date()) {
+  return { status: "PUBLISHED" as const, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
+}
+
+const COUNTS_AS_SUBMITTED: SubmissionStatus[] = [
+  "SUBMITTED",
+  "AWAITING_MARKING",
+  "MARKED",
+  "READY_FOR_REVIEW",
+  "SUBMITTED_FOR_REVIEW",
+  "CHANGES_REQUESTED",
+  "APPROVED",
+  "PUBLISHED",
+];
+
+/** Hide marks and feedback until results are published. */
+function studentSafeSubmission<T extends { status: SubmissionStatus; mark: number | null; feedback: string | null }>(row: T) {
+  return row.status === "PUBLISHED" ? row : { ...row, mark: null, feedback: null };
+}
+
+export const learningService = {
+  /** Every course the student is enrolled in, grouped-ready by academic period, with progress. */
+  async myCourses(userId: string, academicPeriodId?: string) {
+    const student = await requireStudentForUser(userId);
+    const now = new Date();
+    const enrollments = await prisma.enrollment.findMany({
+      where: { studentId: student.id, ...(academicPeriodId ? { academicPeriodId } : {}) },
+      include: {
+        academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true, isCurrent: true } },
+        programEnrollment: { select: { id: true, status: true, program: { select: { id: true, code: true, name: true } } } },
+        course: {
+          select: {
+            id: true,
+            code: true,
+            title: true,
+            description: true,
+            credits: true,
+            status: true,
+            program: { select: { id: true, code: true, name: true } },
+            lecturers: { select: lecturerSelect },
+          },
+        },
+      },
+      orderBy: [{ enrolledAt: "desc" }],
+    });
+
+    const courseIds = enrollments.map((row) => row.courseId);
+    const [materials, completed, assignments, submissions, classes] = await Promise.all([
+      prisma.learningMaterial.groupBy({ by: ["courseId"], where: { courseId: { in: courseIds }, ...visibleMaterialWhere(now) }, _count: { _all: true } }),
+      prisma.materialProgress.findMany({
+        where: { studentId: student.id, material: { courseId: { in: courseIds }, ...visibleMaterialWhere(now) } },
+        select: { material: { select: { courseId: true } } },
+      }),
+      prisma.assignment.findMany({
+        where: { courseId: { in: courseIds }, status: { in: ["PUBLISHED", "CLOSED"] } },
+        select: { id: true, courseId: true, deadline: true },
+      }),
+      prisma.assignmentSubmission.findMany({
+        where: { studentId: student.id, assignment: { courseId: { in: courseIds } } },
+        select: { assignmentId: true, status: true },
+      }),
+      prisma.liveClass.findMany({
+        where: { courseId: { in: courseIds }, status: "SCHEDULED", startsAt: { gte: new Date(now.getTime() - 6 * 60 * 60 * 1000) } },
+        orderBy: { startsAt: "asc" },
+        select: { id: true, courseId: true, title: true, startsAt: true, durationMinutes: true, platform: true, status: true },
+      }),
+    ]);
+
+    const submittedIds = new Set(submissions.filter((row) => COUNTS_AS_SUBMITTED.includes(row.status)).map((row) => row.assignmentId));
+
+    return enrollments.map((row) => {
+      const materialTotal = materials.find((item) => item.courseId === row.courseId)?._count._all ?? 0;
+      const materialDone = completed.filter((item) => item.material.courseId === row.courseId).length;
+      const courseAssignments = assignments.filter((item) => item.courseId === row.courseId);
+      const assignmentDone = courseAssignments.filter((item) => submittedIds.has(item.id)).length;
+      const dueSoon = courseAssignments.filter(
+        (item) => !submittedIds.has(item.id) && item.deadline > now && item.deadline.getTime() - now.getTime() < 7 * 24 * 60 * 60 * 1000,
+      ).length;
+      const totalItems = materialTotal + courseAssignments.length;
+      const progress =
+        row.status === "COMPLETED" ? 100 : totalItems ? Math.round(((materialDone + assignmentDone) / totalItems) * 100) : 0;
+      const nextClass = classes
+        .filter((item) => item.courseId === row.courseId)
+        .map((item) => ({ ...item, phase: livePhase(item, now) }))
+        .find((item) => item.phase === "LIVE" || item.phase === "UPCOMING");
+
+      return {
+        enrollmentId: row.id,
+        enrollmentStatus: row.status,
+        enrolledAt: row.enrolledAt,
+        completedAt: row.completedAt,
+        academicPeriod: row.academicPeriod,
+        program: row.programEnrollment?.program ?? row.course.program,
+        course: row.course,
+        stats: {
+          materials: materialTotal,
+          materialsCompleted: materialDone,
+          assignments: courseAssignments.length,
+          assignmentsSubmitted: assignmentDone,
+          assignmentsDueSoon: dueSoon,
+        },
+        progress,
+        nextLiveClass: nextClass ?? null,
+      };
+    });
+  },
+
+  /** Everything a student needs inside one course: units, materials, assignments and classes. */
+  async courseWorkspace(userId: string, courseId: string) {
+    const student = await assertStudentEnrolled(userId, courseId);
+    const now = new Date();
+
+    const [course, enrollment, units, materials, progress, assignments, classes] = await Promise.all([
+      prisma.course.findUnique({
+        where: { id: courseId },
+        select: {
+          id: true,
+          code: true,
+          title: true,
+          description: true,
+          credits: true,
+          program: { select: { id: true, code: true, name: true } },
+          academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true } },
+          lecturers: { select: lecturerSelect },
+        },
+      }),
+      prisma.enrollment.findFirst({
+        where: { studentId: student.id, courseId, status: "ACTIVE" },
+        include: { academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true } } },
+      }),
+      prisma.courseUnit.findMany({ where: { courseId }, orderBy: { order: "asc" } }),
+      prisma.learningMaterial.findMany({
+        where: { courseId, ...visibleMaterialWhere(now) },
+        orderBy: [{ order: "asc" }, { publishedAt: "asc" }],
+        select: {
+          id: true,
+          unitId: true,
+          title: true,
+          description: true,
+          body: true,
+          type: true,
+          order: true,
+          url: true,
+          fileName: true,
+          mimeType: true,
+          fileSize: true,
+          allowDownload: true,
+          publishedAt: true,
+          expiresAt: true,
+          createdBy: { select: { firstName: true, surname: true } },
+        },
+      }),
+      prisma.materialProgress.findMany({ where: { studentId: student.id, material: { courseId } }, select: { materialId: true, completedAt: true } }),
+      prisma.assignment.findMany({
+        where: { courseId, status: { in: ["PUBLISHED", "CLOSED"] } },
+        orderBy: { deadline: "asc" },
+        select: {
+          id: true,
+          title: true,
+          instructions: true,
+          totalMarks: true,
+          submissionFormat: true,
+          attachmentName: true,
+          attachmentUrl: true,
+          deadline: true,
+          allowLate: true,
+          status: true,
+          publishedAt: true,
+          submissions: {
+            where: { studentId: student.id },
+            select: {
+              id: true,
+              status: true,
+              mark: true,
+              feedback: true,
+              submittedAt: true,
+              isLate: true,
+              answerText: true,
+              attachmentName: true,
+              attachmentUrl: true,
+            },
+          },
+        },
+      }),
+      prisma.liveClass.findMany({
+        where: { courseId, status: { in: ["SCHEDULED", "COMPLETED", "CANCELLED"] } },
+        orderBy: { startsAt: "asc" },
+        include: {
+          host: { select: { firstName: true, surname: true } },
+          attendance: { where: { studentId: student.id }, select: { status: true, joinedAt: true } },
+        },
+      }),
+    ]);
+    if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
+
+    const done = new Map(progress.map((row) => [row.materialId, row.completedAt]));
+    const withProgress = materials.map((item) => ({ ...item, completedAt: done.get(item.id) ?? null }));
+    const unitIds = new Set(units.map((unit) => unit.id));
+
+    const assignmentRows = assignments.map(({ submissions, ...item }) => {
+      const mine = submissions[0] ? studentSafeSubmission(submissions[0]) : null;
+      const closed = item.status === "CLOSED" || (item.deadline < now && !item.allowLate);
+      return { ...item, mySubmission: mine, isOpen: !closed, isOverdue: item.deadline < now };
+    });
+
+    const liveClasses = classes.map(({ attendance, meetingUrl, ...item }) => ({
+      ...item,
+      meetingUrl: null as string | null,
+      hasMeetingLink: Boolean(meetingUrl),
+      phase: livePhase(item, now),
+      myAttendance: attendance[0] ?? null,
+    }));
+
+    const submitted = assignmentRows.filter((row) => row.mySubmission && COUNTS_AS_SUBMITTED.includes(row.mySubmission.status)).length;
+    const totalItems = materials.length + assignmentRows.length;
+
+    return {
+      course,
+      enrollment,
+      progress: totalItems ? Math.round(((done.size + submitted) / totalItems) * 100) : 0,
+      units: units.map((unit) => ({ ...unit, materials: withProgress.filter((item) => item.unitId === unit.id) })),
+      generalMaterials: withProgress.filter((item) => !item.unitId || !unitIds.has(item.unitId)),
+      assignments: assignmentRows,
+      liveClasses,
+    };
+  },
+
+  async setMaterialComplete(userId: string, materialId: string, complete: boolean) {
+    const material = await prisma.learningMaterial.findUnique({
+      where: { id: materialId },
+      select: { id: true, courseId: true, status: true, expiresAt: true },
+    });
+    if (!material || material.status !== "PUBLISHED") throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
+    const student = await assertStudentEnrolled(userId, material.courseId);
+    if (complete) {
+      return prisma.materialProgress.upsert({
+        where: { materialId_studentId: { materialId, studentId: student.id } },
+        create: { materialId, studentId: student.id },
+        update: {},
+      });
+    }
+    await prisma.materialProgress.deleteMany({ where: { materialId, studentId: student.id } });
+    return null;
+  },
+};

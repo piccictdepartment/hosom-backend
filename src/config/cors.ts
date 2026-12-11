@@ -10,7 +10,7 @@ export const corsOptions: CorsOptions = {
     }
     callback(new AppError(403, "CORS_FORBIDDEN", "Origin is not allowed"));
   },
-  methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+  methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   exposedHeaders: ["X-Request-Id", "RateLimit", "RateLimit-Policy", "Retry-After"],
   maxAge: 600,

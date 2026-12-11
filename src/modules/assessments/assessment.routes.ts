@@ -1,0 +1,140 @@
+import { Router, type Request } from "express";
+import type { z } from "zod";
+import { sendSuccess } from "../../core/responses/ApiResponse.js";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { validate } from "../../middleware/validate.js";
+import { assessmentService, type Actor } from "./assessment.service.js";
+import {
+  answersSchema,
+  archiveSchema,
+  createSchema,
+  extendSchema,
+  answerKeySchema,
+  idSchema,
+  listSchema,
+  noteSchema,
+  requestChangesSchema,
+  updateSchema,
+} from "./assessment.validation.js";
+
+/** Multiple-choice quizzes and exams. Lecturers author, the Head of Programs approves, students sit them. */
+
+const AUTHORS = ["LECTURER", "HEAD_OF_PROGRAMS", "SYSTEM_ADMIN"] as const;
+const APPROVERS = ["HEAD_OF_PROGRAMS", "SYSTEM_ADMIN"] as const;
+const STAFF = [...AUTHORS, "HEAD_OF_HOSOM", "DIRECTOR", "ADMINISTRATION", "SECRETARIAT"] as const;
+const EVERYONE = [...STAFF, "STUDENT"] as const;
+
+const actor = (req: Request): Actor => ({ id: req.user!.id, role: req.user!.role });
+const input = <T extends z.ZodType>(res: { locals: Record<string, unknown> }) => res.locals.validated as z.infer<T>;
+
+export const assessmentRouter = Router();
+assessmentRouter.use(authenticate);
+
+assessmentRouter.get("/", authorize(...EVERYONE), validate(listSchema), async (req, res) => {
+  const { query } = input<typeof listSchema>(res);
+  const data =
+    req.user!.role === "STUDENT"
+      ? await assessmentService.listForStudent(req.user!.id, query)
+      : await assessmentService.listForStaff(actor(req), query);
+  sendSuccess(res, data);
+});
+
+assessmentRouter.post("/", authorize(...AUTHORS), validate(createSchema), async (req, res) => {
+  const { body } = input<typeof createSchema>(res);
+  sendSuccess(res, await assessmentService.create(actor(req), body), 201);
+});
+
+assessmentRouter.get("/:id", authorize(...EVERYONE), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  const data =
+    req.user!.role === "STUDENT"
+      ? await assessmentService.getForStudent(req.user!.id, params.id)
+      : await assessmentService.getForStaff(actor(req), params.id);
+  sendSuccess(res, data);
+});
+
+assessmentRouter.put("/:id", authorize(...AUTHORS), validate(updateSchema), async (req, res) => {
+  const { params, body } = input<typeof updateSchema>(res);
+  sendSuccess(res, await assessmentService.update(actor(req), params.id, body));
+});
+
+assessmentRouter.delete("/:id", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  await assessmentService.remove(actor(req), params.id);
+  sendSuccess(res, { deleted: true });
+});
+
+assessmentRouter.post("/:id/duplicate", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.duplicate(actor(req), params.id), 201);
+});
+
+assessmentRouter.post("/:id/submit", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.submitForApproval(actor(req), params.id));
+});
+
+assessmentRouter.post("/:id/withdraw", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.withdraw(actor(req), params.id));
+});
+
+assessmentRouter.post("/:id/approve", authorize(...APPROVERS), validate(noteSchema), async (req, res) => {
+  const { params, body } = input<typeof noteSchema>(res);
+  sendSuccess(res, await assessmentService.approve(actor(req), params.id, body.note));
+});
+
+assessmentRouter.post("/:id/request-changes", authorize(...APPROVERS), validate(requestChangesSchema), async (req, res) => {
+  const { params, body } = input<typeof requestChangesSchema>(res);
+  sendSuccess(res, await assessmentService.requestChanges(actor(req), params.id, body.note));
+});
+
+assessmentRouter.post("/:id/extend", authorize(...AUTHORS), validate(extendSchema), async (req, res) => {
+  const { params, body } = input<typeof extendSchema>(res);
+  sendSuccess(res, await assessmentService.extend(actor(req), params.id, body.closesAt));
+});
+
+assessmentRouter.put("/:id/answer-key", authorize(...AUTHORS), validate(answerKeySchema), async (req, res) => {
+  const { params, body } = input<typeof answerKeySchema>(res);
+  sendSuccess(res, await assessmentService.updateAnswerKey(actor(req), params.id, body.answers));
+});
+
+assessmentRouter.post("/:id/release-results", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.releaseResults(actor(req), params.id));
+});
+
+assessmentRouter.post("/:id/archive", authorize(...AUTHORS), validate(archiveSchema), async (req, res) => {
+  const { params, body } = input<typeof archiveSchema>(res);
+  sendSuccess(res, await assessmentService.archive(actor(req), params.id, body.archived));
+});
+
+assessmentRouter.get("/:id/results", authorize(...STAFF), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.results(actor(req), params.id));
+});
+
+// Students start (or resume) a sitting.
+assessmentRouter.post("/:id/attempts", authorize("STUDENT"), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.startAttempt(req.user!.id, params.id), 201);
+});
+
+export const attemptRouter = Router();
+attemptRouter.use(authenticate, authorize("STUDENT"));
+
+attemptRouter.get("/:id", validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.getAttempt(req.user!.id, params.id));
+});
+
+attemptRouter.put("/:id/answers", validate(answersSchema), async (req, res) => {
+  const { params, body } = input<typeof answersSchema>(res);
+  sendSuccess(res, await assessmentService.saveAnswers(req.user!.id, params.id, body.answers));
+});
+
+attemptRouter.post("/:id/submit", validate(answersSchema), async (req, res) => {
+  const { params, body } = input<typeof answersSchema>(res);
+  sendSuccess(res, await assessmentService.submitAttempt(req.user!.id, params.id, body.answers));
+});

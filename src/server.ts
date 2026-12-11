@@ -2,6 +2,8 @@ import { createServer } from "node:http";
 import { app } from "./app.js";
 import { prisma } from "./config/database.js";
 import { env } from "./config/env.js";
+import { startAcademicCalendarJob } from "./jobs/academic-calendar.job.js";
+import { startEmailJob } from "./jobs/email.job.js";
 
 const server = createServer(app);
 server.requestTimeout = 30000;
@@ -9,9 +11,13 @@ server.headersTimeout = 15000;
 server.keepAliveTimeout = 5000;
 
 let shuttingDown = false;
+let stopEmailJob = () => {};
+let stopCalendarJob = () => {};
 function shutdown(reason: string, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopEmailJob();
+  stopCalendarJob();
   console.info(`Shutting down: ${reason}`);
   const deadline = setTimeout(() => {
     console.error("Shutdown timed out");
@@ -45,6 +51,8 @@ try {
   server.listen(env.PORT, env.HOST, () => {
     console.info(`HOSOM API listening on ${env.HOST}:${env.PORT}`);
   });
+  stopEmailJob = startEmailJob();
+  stopCalendarJob = startAcademicCalendarJob();
 } catch (error) {
   console.error("API startup failed", error);
   await prisma.$disconnect();

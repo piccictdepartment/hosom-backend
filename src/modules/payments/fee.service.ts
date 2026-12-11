@@ -12,6 +12,7 @@ import type {
   listFeeStructuresSchema,
   updateFeeStructureSchema,
 } from "./fee.validation.js";
+import { notifyPaymentReceived } from "../../integrations/email/notifications.js";
 
 export const feeService = {
   async listAcademicPeriods() {
@@ -428,7 +429,7 @@ export const feeService = {
     input: z.infer<typeof createFeePaymentSchema>["body"],
     recordedById: string,
   ) {
-    return prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const account = await tx.studentFeeAccount.findUnique({
         where: { id: accountId },
         select: {
@@ -570,6 +571,11 @@ export const feeService = {
         },
       };
     });
+
+    // Email the receipt to the student once the payment is committed.
+    notifyPaymentReceived(result.payment.id);
+
+    return result;
   },
 
   async assignFeesForProgramEnrollment(

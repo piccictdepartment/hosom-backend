@@ -1,6 +1,7 @@
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { feeService } from "../payments/fee.service.js";
+import { notifyEnrolment } from "../../integrations/email/notifications.js";
 import type { EnrollmentStatus, Prisma, Role } from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type { createEnrollmentSchema, enrollPeriodSchema, listEnrollmentsSchema, updateEnrollmentSchema } from "./enrollment.validation.js";
@@ -54,7 +55,9 @@ export const enrollmentService = {
     if (!period) throw new AppError(404, "ACADEMIC_PERIOD_NOT_FOUND", "Academic period not found");
     const existing = await prisma.enrollment.findFirst({ where: { studentId: input.studentId, courseId: input.courseId, academicPeriodId: input.academicPeriodId } });
     if (existing) throw new AppError(409, "ALREADY_ENROLLED", "This student already has an enrolment record for the course in this academic period");
-    return prisma.enrollment.create({ data: input, include: { student: { include: { user: { select: { firstName: true, surname: true, email: true } } } }, course: true, academicPeriod: true } });
+    const enrollment = await prisma.enrollment.create({ data: input, include: { student: { include: { user: { select: { firstName: true, surname: true, email: true } } } }, course: true, academicPeriod: true } });
+    notifyEnrolment({ studentId: input.studentId, academicPeriodId: input.academicPeriodId });
+    return enrollment;
   },
   async enrollInPeriod(input: z.infer<typeof enrollPeriodSchema>["body"]) {
     const uniqueCourseIds = [...new Set(input.courseIds)];
@@ -69,7 +72,7 @@ export const enrollmentService = {
     if (!period) throw new AppError(404, "ACADEMIC_PERIOD_NOT_FOUND", "Academic period not found");
     if (courses.length !== uniqueCourseIds.length) throw new AppError(400, "COURSE_NOT_ACTIVE", "One or more courses were not found or are not active");
 
-    return prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const programEnrollment = await tx.programEnrollment.upsert({
         where: {
           studentId_programId_academicPeriodId: {
@@ -121,6 +124,17 @@ export const enrollmentService = {
         },
       });
     });
+
+    // Only confirm active enrolments; status changes such as withdrawal are not announced here.
+    if (result.status === "ACTIVE") {
+      notifyEnrolment({
+        studentId: input.studentId,
+        academicPeriodId: input.academicPeriodId,
+        programId: input.programId,
+      });
+    }
+
+    return result;
   },
   async update(id: string, status: EnrollmentStatus) {
     if (!(await prisma.enrollment.findUnique({ where: { id }, select: { id: true } }))) throw new AppError(404, "ENROLLMENT_NOT_FOUND", "Enrolment not found");

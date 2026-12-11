@@ -26,6 +26,19 @@ const schema = z.object({
   SESSION_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60 * 1000),
   UPLOAD_DIR: z.string().min(1).default("uploads"),
   UPLOAD_MAX_FILE_SIZE_BYTES: z.coerce.number().int().positive().max(100 * 1024 * 1024).default(10 * 1024 * 1024),
+  // Outbound email (SMTP). When SYSTEM_SMTP_HOST is unset, email delivery is disabled
+  // and notifications stay PENDING until it is configured.
+  SYSTEM_SMTP_HOST: z.string().trim().optional().transform((value) => value || undefined),
+  SYSTEM_SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SYSTEM_SMTP_SECURE: z.enum(["true", "false"]).default("true").transform((value) => value === "true"),
+  SYSTEM_SMTP_USER: z.string().trim().optional(),
+  SYSTEM_SMTP_PASS: z.string().optional(),
+  SYSTEM_SMTP_FROM: z.string().trim().optional(),
+  SYSTEM_SMTP_FROM_NAME: z.string().trim().default("PICC"),
+  // Public website used for links inside emails.
+  PUBLIC_SITE_URL: z.url().default("http://localhost:3000"),
+  EMAIL_RETRY_INTERVAL_MS: z.coerce.number().int().min(10000).default(5 * 60 * 1000),
+  EMAIL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
 });
 
 const result = schema.safeParse(process.env);

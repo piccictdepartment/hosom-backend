@@ -12,6 +12,6 @@ export const corsOptions: CorsOptions = {
   },
   methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
-  exposedHeaders: ["X-Request-Id", "RateLimit", "RateLimit-Policy", "Retry-After"],
+  exposedHeaders: ["X-Request-Id"],
   maxAge: 600,
 };

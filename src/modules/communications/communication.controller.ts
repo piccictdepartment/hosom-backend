@@ -17,6 +17,7 @@ import type {
   recipientSearchSchema,
   recordEventPaymentSchema,
 } from "./communication.validation.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const recipients: RequestHandler = async (_req, res) => {
   const { query } = res.locals.validated as z.infer<typeof recipientSearchSchema>;
@@ -127,7 +128,9 @@ const recordPayment: RequestHandler = async (req, res) => {
 const downloadEventReceipt: RequestHandler = async (_req, res) => {
   const { params } = res.locals.validated as z.infer<typeof eventPaymentReceiptSchema>;
   const file = await communicationService.getEventPaymentReceipt(params.id, params.paymentId);
-  res.download(file.fullPath, file.originalName);
+  const safeName = file.originalName.replace(/["\r\n]/g, "");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
+  await storageService.send(res, file.stored);
 };
 
 const updateEventStatus: RequestHandler = async (req, res) => {

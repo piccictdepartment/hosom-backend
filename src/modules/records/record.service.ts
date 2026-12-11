@@ -7,7 +7,7 @@ import type {
   RecordStatus,
   Role,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 export interface CreateRecordInput {
   title: string;
@@ -64,7 +64,7 @@ export async function createRecord(
   const uploadedFiles = await Promise.all(
     files.map(async (file) => ({
       originalName: file.originalname,
-      stored: await localStorageService.saveFile(file, "records"),
+      stored: await storageService.saveFile(file, "records"),
     })),
   );
 
@@ -93,7 +93,7 @@ export async function createRecord(
     });
   } catch (error) {
     await Promise.allSettled(
-      uploadedFiles.map(({ stored }) => localStorageService.deleteFile(stored.storageKey)),
+      uploadedFiles.map(({ stored }) => storageService.deleteFile(stored.storageKey)),
     );
     throw error;
   }
@@ -186,7 +186,7 @@ export async function updateRecord(
   const uploadedFiles = await Promise.all(
     files.map(async (file) => ({
       originalName: file.originalname,
-      stored: await localStorageService.saveFile(file, "records"),
+      stored: await storageService.saveFile(file, "records"),
     })),
   );
 
@@ -226,7 +226,7 @@ export async function updateRecord(
     });
   } catch (error) {
     await Promise.allSettled(
-      uploadedFiles.map(({ stored }) => localStorageService.deleteFile(stored.storageKey)),
+      uploadedFiles.map(({ stored }) => storageService.deleteFile(stored.storageKey)),
     );
     throw error;
   }
@@ -245,7 +245,7 @@ export async function deleteRecord(id: string) {
   await prisma.record.delete({ where: { id } });
 
   await Promise.allSettled(
-    existing.documents.map((doc) => localStorageService.deleteFile(doc.storageKey)),
+    existing.documents.map((doc) => storageService.deleteFile(doc.storageKey)),
   );
 
   return { deleted: true, id };

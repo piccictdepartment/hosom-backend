@@ -3,7 +3,7 @@ import { Router, type RequestHandler } from "express";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { authenticate } from "../../middleware/authenticate.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import {
   assertCourseTeachingAccess,
   assertStudentEnrolled,
@@ -12,7 +12,7 @@ import {
 import type { Role } from "../../generated/prisma/client.js";
 
 /**
- * Authenticated download of course files stored by localStorageService.
+ * Authenticated download of course files stored by storageService.
  * URLs look like /api/uploads/<category>/<generated-name>, so files saved by the
  * materials and assignments modules resolve here with access checks per category.
  */
@@ -21,7 +21,7 @@ type ResolvedFile = { fileName: string; mimeType: string | null; allowDownload: 
 
 async function resolveMaterial(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
   const material = await prisma.learningMaterial.findFirst({
-    where: { OR: [{ storageKey }, { url: localStorageService.buildDownloadUrl(storageKey) }] },
+    where: { OR: [{ storageKey }, { url: storageService.buildDownloadUrl(storageKey) }] },
     select: { courseId: true, status: true, expiresAt: true, fileName: true, mimeType: true, allowDownload: true },
   });
   if (!material) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
@@ -38,7 +38,7 @@ async function resolveMaterial(userId: string, role: Role, storageKey: string): 
 
 async function resolveAssignment(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
   const assignment = await prisma.assignment.findFirst({
-    where: { attachmentUrl: localStorageService.buildDownloadUrl(storageKey) },
+    where: { attachmentUrl: storageService.buildDownloadUrl(storageKey) },
     select: { courseId: true, status: true, attachmentName: true },
   });
   if (!assignment) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
@@ -55,7 +55,7 @@ async function resolveAssignment(userId: string, role: Role, storageKey: string)
 
 async function resolveSubmission(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
   const submission = await prisma.assignmentSubmission.findFirst({
-    where: { attachmentUrl: localStorageService.buildDownloadUrl(storageKey) },
+    where: { attachmentUrl: storageService.buildDownloadUrl(storageKey) },
     select: { studentId: true, attachmentName: true, attachmentMimeType: true, assignment: { select: { courseId: true } } },
   });
   if (!submission) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
@@ -83,7 +83,7 @@ const download: RequestHandler = async (req, res) => {
   }
   const storageKey = `${category}/${fileName}`;
   const file = await resolver(req.user!.id, req.user!.role, storageKey);
-  const fullPath = await localStorageService.getReadableFilePath(storageKey);
+  const stored = await storageService.open(storageKey);
 
   const wantsDownload = req.query.download === "1";
   if (wantsDownload && !file.allowDownload) {
@@ -97,7 +97,7 @@ const download: RequestHandler = async (req, res) => {
   );
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.sendFile(fullPath);
+  await storageService.send(res, stored);
 };
 
 export const fileRouter = Router();

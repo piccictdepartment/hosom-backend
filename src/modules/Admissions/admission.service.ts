@@ -15,7 +15,7 @@ import type {
   AdmissionApprovalDecision,
   IntakeStatus,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import {
   dispatchApplicationNotification,
   dispatchApplicationNotificationsInBackground,
@@ -1451,7 +1451,7 @@ export const admissionService = {
       );
     }
 
-    const stored = await localStorageService.saveFile(file, "admissions");
+    const stored = await storageService.saveFile(file, "admissions");
 
     const document = await admissionRepository.createApplicationDocument({
       application: { connect: { id: application.id } },
@@ -1494,8 +1494,8 @@ export const admissionService = {
     if (!doc) {
       throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
     }
-    const fullPath = await localStorageService.getReadableFilePath(doc.storageKey);
-    return { document: doc, fullPath };
+    const stored = await storageService.open(doc.storageKey);
+    return { document: doc, stored };
   },
 
   async deleteApplicationDocument(applicationId: string, documentId: string) {
@@ -1505,7 +1505,7 @@ export const admissionService = {
     }
     await admissionRepository.deleteApplicationDocument(doc.id);
     try {
-      await localStorageService.deleteFile(doc.storageKey);
+      await storageService.deleteFile(doc.storageKey);
     } catch (error) {
       if (!(error instanceof AppError && error.code === "FILE_NOT_FOUND")) {
         throw error;

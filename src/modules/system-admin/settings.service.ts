@@ -131,7 +131,6 @@ export const settingsService = {
       { key: "env.uploadLimit", label: "Upload size limit", value: `${Math.round(env.UPLOAD_MAX_FILE_SIZE_BYTES / (1024 * 1024))} MB` },
       { key: "env.bodyLimit", label: "Request body limit", value: env.BODY_LIMIT },
       { key: "env.email", label: "Email delivery", value: isEmailEnabled() ? "Configured" : "Not configured" },
-      { key: "env.rateLimit", label: "API rate limit", value: `${env.RATE_LIMIT_MAX} requests / ${Math.round(env.RATE_LIMIT_WINDOW_MS / 60000)} min` },
     ];
     return { settings, environment };
   },

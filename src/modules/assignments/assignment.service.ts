@@ -22,6 +22,7 @@ import type {
   SubmitAssignmentInput,
   UpdateAssignmentInput,
 } from "./assignment.types.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const LOCKED_SUBMISSION_STATUSES: readonly SubmissionStatus[] = [
   "MARKED",
@@ -159,12 +160,16 @@ export const assignmentService = {
     await assertCourseTeachingAccess(userId, role, existing.courseId);
 
     const nextStatus = input.status ?? existing.status;
-    return assignmentRepository.update(id, {
+    const updated = await assignmentRepository.update(id, {
       ...input,
       ...(input.deadline !== undefined ? { deadline: new Date(input.deadline) } : {}),
       publishedAt:
         nextStatus === "PUBLISHED" && !existing.publishedAt ? new Date() : existing.publishedAt,
     });
+    if (input.attachmentUrl !== undefined && existing.attachmentUrl && existing.attachmentUrl !== input.attachmentUrl) {
+      await storageService.discard(existing.attachmentUrl);
+    }
+    return updated;
   },
 
   async updateStatus(userId: string, role: Role, id: string, status: AssignmentStatus) {
@@ -186,7 +191,12 @@ export const assignmentService = {
       throw new AppError(404, "ASSIGNMENT_NOT_FOUND", "Assignment not found");
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId);
+    const submissionFiles = await prisma.assignmentSubmission.findMany({
+      where: { assignmentId: id, attachmentUrl: { not: null } },
+      select: { attachmentUrl: true },
+    });
     await assignmentRepository.delete(id);
+    await Promise.all([existing.attachmentUrl, ...submissionFiles.map((row) => row.attachmentUrl)].map((url) => storageService.discard(url)));
   },
 
   async submit(userId: string, assignmentId: string, input: SubmitAssignmentInput) {
@@ -258,6 +268,10 @@ export const assignmentService = {
       },
     );
 
+    // A resubmitted file replaces the old one.
+    if (existing?.attachmentUrl && existing.attachmentUrl !== (input.attachmentUrl ?? null)) {
+      await storageService.discard(existing.attachmentUrl);
+    }
     return sanitizeSubmissionForStudent(submission);
   },
 

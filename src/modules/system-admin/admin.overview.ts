@@ -7,6 +7,7 @@ import { sendSuccess } from "../../core/responses/ApiResponse.js";
 import { isEmailEnabled } from "../../integrations/email/mailer.js";
 import { ALL_ROLES } from "./permissions.js";
 import { settingsService } from "./settings.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const DAY = 24 * 3600_000;
 
@@ -34,15 +35,9 @@ export async function folderUsage(root: string): Promise<{ bytes: number; files:
   return { bytes, files };
 }
 
+/** Uploaded files per category, from the `stored_files` register (bucket or local disk). */
 export async function uploadUsageByCategory() {
-  const root = path.resolve(process.cwd(), env.UPLOAD_DIR);
-  let entries: string[] = [];
-  try {
-    entries = (await readdir(root, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  } catch {
-    return [];
-  }
-  return Promise.all(entries.map(async (category) => ({ category, ...(await folderUsage(path.join(root, category))) })));
+  return (await storageService.usage()).byCategory;
 }
 
 /** Distinct emails currently locked out by repeated failed sign-ins. */
@@ -188,7 +183,7 @@ export const overview: RequestHandler = async (_req, res) => {
     settingsService.get<boolean>("maintenance.enabled"),
     currentLockouts(),
     dailyActivity(14),
-    folderUsage(path.resolve(process.cwd(), env.UPLOAD_DIR)),
+    storageService.usage(),
   ]);
 
   const totalUsers = usersByRole.reduce((sum, row) => sum + row._count._all, 0);

@@ -11,6 +11,7 @@ import type {
   listFinanceDocumentsSchema,
   saveFinanceReportSchema,
 } from "./finance.validation.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const listDocuments: RequestHandler = async (_req, res) => {
   const { query } = res.locals.validated as z.infer<typeof listFinanceDocumentsSchema>;
@@ -47,7 +48,7 @@ const downloadDocument: RequestHandler = async (req, res) => {
     "Content-Disposition",
     `attachment; filename="${encodeURIComponent(file.originalName)}"`,
   );
-  res.sendFile(file.fullPath);
+  await storageService.send(res, file.stored);
 };
 
 const reportByCategory: RequestHandler = async (_req, res) => {

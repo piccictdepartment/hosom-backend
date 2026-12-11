@@ -1,7 +1,7 @@
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Role } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 type ArchiveCategory = "APPLICATION" | "INSTITUTIONAL" | "REQUISITION" | "RECEIPT";
 type ArchiveSource = "application" | "institutional" | "requisition" | "receipt";
@@ -344,6 +344,6 @@ export async function getArchiveFile(source: ArchiveSource, id: string, actorRol
   if (!document) {
     throw new AppError(404, "ARCHIVE_DOCUMENT_NOT_FOUND", "Archive document not found");
   }
-  const fullPath = await localStorageService.getReadableFilePath(document.storageKey);
-  return { ...document, fullPath };
+  const stored = await storageService.open(document.storageKey);
+  return { ...document, stored };
 }

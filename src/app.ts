@@ -6,7 +6,7 @@ import { corsOptions } from "./config/cors.js";
 import { prisma } from "./config/database.js";
 import { sendSuccess } from "./core/responses/ApiResponse.js";
 import { requestLogger } from "./middleware/requestLogger.js";
-import { rateLimiter } from "./middleware/rateLimiter.js";
+import { requestContext } from "./core/context/requestContext.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 import { apiRouter } from "./routes/index.js";
 
@@ -14,6 +14,7 @@ export const app = express();
 
 app.disable("x-powered-by");
 app.set("trust proxy", env.TRUST_PROXY_HOPS);
+app.use(requestContext);
 app.use(requestLogger);
 app.use(helmet());
 app.use(cors(corsOptions));
@@ -35,7 +36,6 @@ app.get("/ready", async (_req, res) => {
   }
 });
 
-app.use("/api", rateLimiter);
 app.use(express.json({ limit: env.BODY_LIMIT }));
 app.use(express.urlencoded({ extended: false, limit: env.BODY_LIMIT }));
 app.use("/api", apiRouter);

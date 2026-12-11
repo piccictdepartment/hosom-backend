@@ -6,6 +6,7 @@ import { authorize } from "../../middleware/authorize.js";
 import { validate } from "../../middleware/validate.js";
 import { learningService } from "./learning.service.js";
 import { studentAcademicYears } from "./studentYears.service.js";
+import { studentYearRecord } from "./studentYearRecord.service.js";
 
 const myCoursesSchema = z.object({ query: z.object({ academicPeriodId: z.uuid().optional() }).strict() });
 const courseSchema = z.object({ params: z.object({ courseId: z.uuid() }) });
@@ -18,6 +19,13 @@ const myCourses: RequestHandler = async (req, res) => {
 
 const academicYears: RequestHandler = async (req, res) => {
   sendSuccess(res, await studentAcademicYears(req.user!.id));
+};
+
+const yearRecordSchema = z.object({ query: z.object({ key: z.string().trim().min(1).max(120) }).strict() });
+
+const yearRecord: RequestHandler = async (req, res) => {
+  const { query } = res.locals.validated as z.infer<typeof yearRecordSchema>;
+  sendSuccess(res, await studentYearRecord(req.user!.id, query.key));
 };
 
 const workspace: RequestHandler = async (req, res) => {
@@ -41,6 +49,7 @@ export const learningRouter = Router();
 learningRouter.use(authenticate, authorize("STUDENT"));
 learningRouter.get("/my-courses", validate(myCoursesSchema), myCourses);
 learningRouter.get("/academic-years", academicYears);
+learningRouter.get("/academic-years/record", validate(yearRecordSchema), yearRecord);
 learningRouter.get("/courses/:courseId", validate(courseSchema), workspace);
 learningRouter.post("/materials/:materialId/complete", validate(materialSchema), complete);
 learningRouter.delete("/materials/:materialId/complete", validate(materialSchema), uncomplete);

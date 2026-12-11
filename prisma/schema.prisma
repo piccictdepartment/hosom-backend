@@ -58,6 +58,7 @@ model User {
   recordedEventPayments       InstitutionalEventPayment[] @relation("InstitutionalEventPaymentRecorder")
   inAppNotifications          InAppNotification[]
   financeDocuments            FinanceDocument[]           @relation("FinanceDocumentUploader")
+  storedFiles                 StoredFile[]                @relation("StoredFileUploader")
   financeReports              FinanceReport[]             @relation("FinanceReportGenerator")
 
   recordedFeePayments FeePayment[] @relation("FeePaymentRecorder")
@@ -306,6 +307,10 @@ model LearningMaterial {
   mimeType         String?            @map("mime_type") @db.VarChar(120)
   fileSize         Int?               @map("file_size")
   storageKey       String?            @map("storage_key") @db.VarChar(500)
+  /// Preview image (video frame or first PDF page), stored in the bucket.
+  thumbnailKey     String?            @map("thumbnail_key") @db.VarChar(500)
+  durationSeconds  Int?               @map("duration_seconds")
+  pageCount        Int?               @map("page_count")
   allowDownload    Boolean            @default(true) @map("allow_download")
   approvedExternal Boolean            @default(false) @map("approved_external")
   publishedAt      DateTime?          @map("published_at")
@@ -459,12 +464,12 @@ model FeePayment {
 }
 
 model FeeReceipt {
-  id            String   @id @default(uuid())
-  paymentId     String   @unique @map("payment_id")
-  receiptNumber String   @unique @map("receipt_number") @db.VarChar(50)
+  id            String      @id @default(uuid())
+  paymentId     String      @unique @map("payment_id")
+  receiptNumber String      @unique @map("receipt_number") @db.VarChar(50)
   category      FeeCategory @default(OTHER)
-  issuedAt      DateTime @default(now()) @map("issued_at")
-  issuedById    String   @map("issued_by_id")
+  issuedAt      DateTime    @default(now()) @map("issued_at")
+  issuedById    String      @map("issued_by_id")
 
   payment  FeePayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   issuedBy User       @relation("FeeReceiptIssuer", fields: [issuedById], references: [id])
@@ -491,20 +496,20 @@ enum FinanceDocumentStatus {
 }
 
 model FinanceDocument {
-  id           String                 @id @default(uuid()) @db.VarChar(36)
-  title        String                 @db.VarChar(180)
-  description  String?                @db.VarChar(1000)
+  id           String                  @id @default(uuid()) @db.VarChar(36)
+  title        String                  @db.VarChar(180)
+  description  String?                 @db.VarChar(1000)
   category     FinanceDocumentCategory
-  originalName String                 @map("original_name") @db.VarChar(255)
-  storageKey   String                 @unique @map("storage_key") @db.VarChar(500)
-  mimeType     String                 @map("mime_type") @db.VarChar(120)
-  sizeBytes    Int                    @map("size_bytes")
-  status       FinanceDocumentStatus  @default(ACTIVE)
-  archivedAt   DateTime?              @map("archived_at")
-  uploadedById String                 @map("uploaded_by_id")
-  uploadedBy   User                   @relation("FinanceDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
-  createdAt    DateTime               @default(now()) @map("created_at")
-  updatedAt    DateTime               @updatedAt @map("updated_at")
+  originalName String                  @map("original_name") @db.VarChar(255)
+  storageKey   String                  @unique @map("storage_key") @db.VarChar(500)
+  mimeType     String                  @map("mime_type") @db.VarChar(120)
+  sizeBytes    Int                     @map("size_bytes")
+  status       FinanceDocumentStatus   @default(ACTIVE)
+  archivedAt   DateTime?               @map("archived_at")
+  uploadedById String                  @map("uploaded_by_id")
+  uploadedBy   User                    @relation("FinanceDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt    DateTime                @default(now()) @map("created_at")
+  updatedAt    DateTime                @updatedAt @map("updated_at")
 
   @@index([category, status, createdAt])
   @@index([uploadedById, createdAt])
@@ -1868,4 +1873,43 @@ model InAppNotification {
 
   @@index([userId, readAt, createdAt])
   @@map("in_app_notifications")
+}
+
+// ------------------------------------------------------
+// File storage: one row per uploaded file (S3 bucket or local disk)
+// ------------------------------------------------------
+
+enum StoredFileStatus {
+  ACTIVE
+  DELETED
+}
+
+model StoredFile {
+  id           String           @id @default(uuid()) @db.VarChar(36)
+  /// Key the modules store and use (e.g. materials/<uuid>.pdf).
+  storageKey   String           @unique @map("storage_key") @db.VarChar(500)
+  driver       String           @db.VarChar(10)
+  bucket       String?          @db.VarChar(120)
+  /// Key inside the bucket (prefixed with hosom/ so the shared bucket stays tidy).
+  objectKey    String           @map("object_key") @db.VarChar(600)
+  /// Address of the object in the bucket. The bucket is private, so it opens only with signed credentials.
+  objectUrl    String           @map("object_url") @db.VarChar(1000)
+  /// Authenticated app link that streams the file after permission checks.
+  downloadUrl  String           @map("download_url") @db.VarChar(600)
+  category     String           @db.VarChar(40)
+  originalName String           @map("original_name") @db.VarChar(255)
+  mimeType     String           @map("mime_type") @db.VarChar(120)
+  sizeBytes    Int              @map("size_bytes")
+  /// SHA-256 of the file contents, hex.
+  checksum     String?          @db.VarChar(64)
+  status       StoredFileStatus @default(ACTIVE)
+  uploadedById String?          @map("uploaded_by_id")
+  uploadedBy   User?            @relation("StoredFileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime         @default(now()) @map("created_at")
+  deletedAt    DateTime?        @map("deleted_at")
+
+  @@index([category, status, createdAt])
+  @@index([uploadedById, createdAt])
+  @@index([status, createdAt])
+  @@map("stored_files")
 }

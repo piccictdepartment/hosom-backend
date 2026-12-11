@@ -1,5 +1,4 @@
 import { isIP } from "node:net";
-import path from "node:path";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { prisma } from "../../config/database.js";
@@ -10,8 +9,8 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { validate } from "../../middleware/validate.js";
 import { isEmailEnabled, verifyEmailTransport } from "../../integrations/email/mailer.js";
-import { folderUsage } from "./admin.overview.js";
 import { settingsService } from "./settings.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 // ---------------------------------------------------------------- settings
 
@@ -96,7 +95,8 @@ async function builtInServices() {
   } catch {
     dbOk = false;
   }
-  const storage = await folderUsage(path.resolve(process.cwd(), env.UPLOAD_DIR));
+  const [storage, bucket] = await Promise.all([storageService.usage(), storageService.ping()]);
+  const megabytes = (storage.bytes / (1024 * 1024)).toFixed(1);
   return [
     {
       key: "database",
@@ -107,10 +107,15 @@ async function builtInServices() {
     },
     {
       key: "file-storage",
-      name: "File storage (local disk)",
+      name: storage.driver === "s3" ? "File storage (S3 bucket)" : "File storage (local disk)",
       category: "STORAGE",
-      status: "CONNECTED",
-      detail: `${storage.files} files · ${(storage.bytes / (1024 * 1024)).toFixed(1)} MB in ${env.UPLOAD_DIR}/`,
+      status: bucket.ok ? "CONNECTED" : "ERROR",
+      detail:
+        storage.driver === "s3"
+          ? bucket.ok
+            ? `${storage.files} files · ${megabytes} MB in bucket "${storage.bucket}" (hosom/) · responding in ${bucket.ms} ms`
+            : `Bucket "${storage.bucket}" is not reachable: ${bucket.error}`
+          : `${storage.files} files · ${megabytes} MB in ${env.UPLOAD_DIR}/`,
     },
     {
       key: "smtp",

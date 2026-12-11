@@ -4,7 +4,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
 import { notifyAccountCreated } from "../../integrations/email/notifications.js";
 import { safeUserSelect, userRepository } from "./user.repository.js";
@@ -181,7 +181,7 @@ export const userService = {
       select: { profileImageStorageKey: true },
     });
     if (!existing) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
-    const stored = await localStorageService.saveFile(file, "general");
+    const stored = await storageService.saveFile(file, "general");
     let updated;
     try {
       updated = await prisma.user.update({
@@ -195,7 +195,7 @@ export const userService = {
       });
     } catch (error) {
       try {
-        await localStorageService.deleteFile(stored.storageKey);
+        await storageService.deleteFile(stored.storageKey);
       } catch (cleanupError) {
         console.error("Could not remove unreferenced profile image", cleanupError);
       }
@@ -203,7 +203,7 @@ export const userService = {
     }
     if (existing.profileImageStorageKey) {
       try {
-        await localStorageService.deleteFile(existing.profileImageStorageKey);
+        await storageService.deleteFile(existing.profileImageStorageKey);
       } catch (error) {
         console.error("Could not remove replaced profile image", error);
       }
@@ -224,9 +224,9 @@ export const userService = {
     if (!user.profileImageStorageKey || !user.profileImageMimeType) {
       throw new AppError(404, "PROFILE_IMAGE_NOT_FOUND", "No profile image has been uploaded.");
     }
-    const fullPath = await localStorageService.getReadableFilePath(user.profileImageStorageKey);
+    const stored = await storageService.open(user.profileImageStorageKey);
     return {
-      fullPath,
+      stored,
       originalName: user.profileImageName ?? "profile-image",
       mimeType: user.profileImageMimeType,
     };

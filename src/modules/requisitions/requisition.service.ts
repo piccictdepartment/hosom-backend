@@ -7,7 +7,7 @@ import type {
   RequisitionStatus,
   Role,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import { notifyRole, notifyUsers } from "../notifications/notification.service.js";
 
 type RequisitionInput = {
@@ -133,13 +133,13 @@ export async function createRequisition(
   assertPaymentDetails(input);
   const uploadedFiles: {
     originalName: string;
-    stored: Awaited<ReturnType<typeof localStorageService.saveFile>>;
+    stored: Awaited<ReturnType<typeof storageService.saveFile>>;
   }[] = [];
   try {
     for (const file of files) {
       uploadedFiles.push({
         originalName: file.originalname,
-        stored: await localStorageService.saveFile(file, "requisitions"),
+        stored: await storageService.saveFile(file, "requisitions"),
       });
     }
     const id = randomUUID();
@@ -169,7 +169,7 @@ export async function createRequisition(
     });
   } catch (error) {
     await Promise.allSettled(
-      uploadedFiles.map(({ stored }) => localStorageService.deleteFile(stored.storageKey)),
+      uploadedFiles.map(({ stored }) => storageService.deleteFile(stored.storageKey)),
     );
     throw error;
   }
@@ -237,13 +237,13 @@ export async function addRequisitionDocuments(
 
   const uploadedFiles: {
     originalName: string;
-    stored: Awaited<ReturnType<typeof localStorageService.saveFile>>;
+    stored: Awaited<ReturnType<typeof storageService.saveFile>>;
   }[] = [];
   try {
     for (const file of files) {
       uploadedFiles.push({
         originalName: file.originalname,
-        stored: await localStorageService.saveFile(file, "requisitions"),
+        stored: await storageService.saveFile(file, "requisitions"),
       });
     }
     await prisma.requisitionDocument.createMany({
@@ -257,7 +257,7 @@ export async function addRequisitionDocuments(
     });
   } catch (error) {
     await Promise.allSettled(
-      uploadedFiles.map(({ stored }) => localStorageService.deleteFile(stored.storageKey)),
+      uploadedFiles.map(({ stored }) => storageService.deleteFile(stored.storageKey)),
     );
     throw error;
   }
@@ -449,7 +449,7 @@ export async function recordPayment(
     throw new AppError(400, "PAYMENT_EXCEEDS_BALANCE", "Payment cannot exceed the remaining approved amount");
   }
 
-  const stored = await localStorageService.saveFile(receipt, "requisitions");
+  const stored = await storageService.saveFile(receipt, "requisitions");
   const amountPaid = Number(existing.amountPaid) + input.amount;
   const toStatus: RequisitionStatus =
     amountPaid >= Number(existing.amount) ? "PAID" : "PARTIALLY_PAID";
@@ -505,7 +505,7 @@ export async function recordPayment(
       });
     });
   } catch (error) {
-    await Promise.allSettled([localStorageService.deleteFile(stored.storageKey)]);
+    await Promise.allSettled([storageService.deleteFile(stored.storageKey)]);
     throw error;
   }
   return findRequisition(id);

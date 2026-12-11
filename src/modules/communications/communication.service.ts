@@ -10,7 +10,7 @@ import type {
   Prisma,
   Role,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import { notifyRole, notifyUsers } from "../notifications/notification.service.js";
 
 type RecipientInput = {
@@ -585,7 +585,7 @@ export async function recordEventPayment(
   if (input.amount > Number(event.amount) - Number(event.amountPaid)) {
     throw new AppError(400, "PAYMENT_EXCEEDS_BALANCE", "Payment cannot exceed the remaining approved amount");
   }
-  const stored = await localStorageService.saveFile(receipt, "general");
+  const stored = await storageService.saveFile(receipt, "general");
   const amountPaid = Number(event.amountPaid) + input.amount;
   const toStatus: InstitutionalEventStatus =
     amountPaid >= Number(event.amount) ? "SCHEDULED" : "PARTIALLY_PAID";
@@ -639,7 +639,7 @@ export async function recordEventPayment(
       }
     });
   } catch (error) {
-    await localStorageService.deleteFile(stored.storageKey);
+    await storageService.deleteFile(stored.storageKey);
     throw error;
   }
   return findEvent(id);
@@ -653,8 +653,8 @@ export async function getEventPaymentReceipt(eventId: string, paymentId: string)
   if (!payment) {
     throw new AppError(404, "EVENT_RECEIPT_NOT_FOUND", "Event payment receipt not found");
   }
-  const fullPath = await localStorageService.getReadableFilePath(payment.receiptStorageKey);
-  return { fullPath, originalName: payment.receiptOriginalName };
+  const stored = await storageService.open(payment.receiptStorageKey);
+  return { stored, originalName: payment.receiptOriginalName };
 }
 
 export async function changeEventStatus(

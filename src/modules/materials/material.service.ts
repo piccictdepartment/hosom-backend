@@ -16,6 +16,7 @@ import type {
   MaterialMetadataInput,
   UpdateMaterialInput,
 } from "./material.types.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 function assertPublishable(material: {
   type: MaterialType;
@@ -238,7 +239,7 @@ export const materialService = {
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       fileName: metadata.fileName,
       mimeType: metadata.mimeType,
       fileSize: metadata.fileSize,
@@ -246,6 +247,47 @@ export const materialService = {
       ...(metadata.url !== undefined ? { url: metadata.url } : {}),
       ...(metadata.allowDownload !== undefined ? { allowDownload: metadata.allowDownload } : {}),
     });
+    // A replaced file is no longer referenced: remove it, and its now-stale preview, from storage.
+    if (metadata.storageKey !== undefined && existing.storageKey && existing.storageKey !== metadata.storageKey) {
+      await storageService.discard(existing.storageKey);
+      if (existing.thumbnailKey) {
+        await storageService.discard(existing.thumbnailKey);
+        return materialRepository.update(id, { thumbnailKey: null, durationSeconds: null, pageCount: null });
+      }
+    }
+    return updated;
+  },
+
+  /** Saves the preview image (video frame or first PDF page) made in the lecturer's browser. */
+  async setThumbnail(
+    userId: string,
+    role: Role,
+    id: string,
+    thumbnail: { storageKey: string; durationSeconds: number | null; pageCount: number | null },
+  ) {
+    const existing = await materialRepository.findById(id);
+    if (!existing) {
+      throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
+    }
+    await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
+    const updated = await materialRepository.update(id, {
+      thumbnailKey: thumbnail.storageKey,
+      ...(thumbnail.durationSeconds !== null ? { durationSeconds: thumbnail.durationSeconds } : {}),
+      ...(thumbnail.pageCount !== null ? { pageCount: thumbnail.pageCount } : {}),
+    });
+    if (existing.thumbnailKey && existing.thumbnailKey !== thumbnail.storageKey) {
+      await storageService.discard(existing.thumbnailKey);
+    }
+    return updated;
+  },
+
+  /** The preview image of a material the user may see (same rules as opening the material). */
+  async getThumbnail(userId: string, role: Role, id: string) {
+    const material = await this.getById(userId, role, id);
+    if (!material.thumbnailKey) {
+      throw new AppError(404, "THUMBNAIL_NOT_FOUND", "This material has no preview image");
+    }
+    return storageService.open(material.thumbnailKey);
   },
 
   async updateStatus(userId: string, role: Role, id: string, status: MaterialStatus) {
@@ -278,6 +320,8 @@ export const materialService = {
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
     await materialRepository.delete(id);
+    await storageService.discard(existing.storageKey ?? existing.url);
+    await storageService.discard(existing.thumbnailKey);
   },
 
   async createUnit(userId: string, role: Role, input: CreateCourseUnitInput) {

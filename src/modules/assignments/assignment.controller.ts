@@ -2,7 +2,7 @@ import type { RequestHandler } from "express";
 import type { z } from "zod";
 import { AppError } from "../../core/errors/AppError.js";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 import { assignmentService } from "./assignment.service.js";
 import type {
   createAssignmentSchema,
@@ -146,11 +146,16 @@ const uploadAttachment: RequestHandler = async (req, res) => {
     throw new AppError(400, "FILE_REQUIRED", "A file must be provided in the 'file' field");
   }
   const { params } = res.locals.validated as z.infer<typeof getAssignmentSchema>;
-  const stored = await localStorageService.saveFile(req.file, "assignments");
-  const assignment = await assignmentService.update(req.user!.id, req.user!.role, params.id, {
-    attachmentName: stored.fileName,
-    attachmentUrl: stored.url,
-  });
+  const stored = await storageService.saveFile(req.file, "assignments");
+  const assignment = await assignmentService
+    .update(req.user!.id, req.user!.role, params.id, {
+      attachmentName: stored.fileName,
+      attachmentUrl: stored.url,
+    })
+    .catch(async (error: unknown) => {
+      await storageService.discard(stored.storageKey);
+      throw error;
+    });
   sendSuccess(res, assignment);
 };
 
@@ -159,15 +164,20 @@ const submitWithFile: RequestHandler = async (req, res) => {
     throw new AppError(400, "FILE_REQUIRED", "A submission file must be provided in the 'file' field");
   }
   const { params } = res.locals.validated as z.infer<typeof getAssignmentSchema>;
-  const stored = await localStorageService.saveFile(req.file, "submissions");
+  const stored = await storageService.saveFile(req.file, "submissions");
   const answerText = typeof req.body?.answerText === "string" ? req.body.answerText : undefined;
-  const submission = await assignmentService.submit(req.user!.id, params.id, {
-    answerText,
-    attachmentName: stored.fileName,
-    attachmentUrl: stored.url,
-    attachmentMimeType: stored.mimeType,
-    attachmentSize: stored.fileSize,
-  });
+  const submission = await assignmentService
+    .submit(req.user!.id, params.id, {
+      answerText,
+      attachmentName: stored.fileName,
+      attachmentUrl: stored.url,
+      attachmentMimeType: stored.mimeType,
+      attachmentSize: stored.fileSize,
+    })
+    .catch(async (error: unknown) => {
+      await storageService.discard(stored.storageKey);
+      throw error;
+    });
   res.location(`/api/submissions/${submission.id}`);
   sendSuccess(res, submission, 201);
 };

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
-import { uploadSingleFile } from "../../middleware/upload.js";
+import { uploadSingleFile, uploadThumbnailImage } from "../../middleware/upload.js";
 import { validate } from "../../middleware/validate.js";
 import { materialController } from "./material.controller.js";
 import {
@@ -81,6 +81,21 @@ materialRouter.post(
   uploadSingleFile("file"),
   validate(getMaterialSchema),
   materialController.uploadFile,
+);
+
+materialRouter.post(
+  "/:id/thumbnail",
+  authorize(...materialManagers),
+  uploadThumbnailImage("file"),
+  validate(getMaterialSchema),
+  materialController.uploadThumbnail,
+);
+
+materialRouter.get(
+  "/:id/thumbnail",
+  authorize(...materialReaders),
+  validate(getMaterialSchema),
+  materialController.getThumbnail,
 );
 
 materialRouter.patch(

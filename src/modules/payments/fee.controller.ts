@@ -22,6 +22,19 @@ export const feeController = {
     return sendSuccess(res, feeAccounts);
   },
 
+  async listMyAccounts(req: Request, res: Response) {
+    if (!req.user?.id) {
+      throw new AppError(
+        401,
+        "UNAUTHENTICATED",
+        "Authenticated user information is missing",
+      );
+    }
+
+    const feeAccounts = await feeService.listMyAccounts(req.user.id);
+    return sendSuccess(res, feeAccounts);
+  },
+
   async listPayments(_req: Request, res: Response) {
     const { query } = res.locals.validated;
     const payments = await feeService.listPayments(query);

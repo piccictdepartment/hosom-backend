@@ -20,6 +20,8 @@ export type AdmissionConfirmedData = {
   learningMode?: string | null;
   /** Null when the student already had an account and keeps their password. */
   temporaryPassword: string | null;
+  /** False when no portal account exists yet: login details follow at enrolment. */
+  hasAccount: boolean;
   siteUrl: string;
   supportEmail: string;
 };
@@ -35,15 +37,19 @@ export function renderAdmissionConfirmedEmail(data: AdmissionConfirmedData) {
 
   const html = renderEmailLayout({
     subject,
-    preheader: `Congratulations! You have been admitted to ${data.programmeName}. Your student portal login is inside.`,
+    preheader: data.hasAccount
+      ? `Congratulations! You have been admitted to ${data.programmeName}. Your student portal login is inside.`
+      : `Congratulations! You have been admitted to ${data.programmeName}.`,
     badge: { label: "✓ Admission confirmed", tone: "success" },
     heading: `Congratulations, ${data.firstName}!`,
     introHtml:
       `We are delighted to inform you that you have been admitted to the ` +
       `<strong style="color:#061a38;">${escapeHtml(data.programmeName)}</strong> programme at ${SCHOOL}. ` +
-      `Your student account has been created so you can access the student portal.`,
+      (data.hasAccount
+        ? `Your student account has been created so you can access the student portal.`
+        : `The Secretariat will complete your enrolment next. Your student portal login details will be emailed to you once you are enrolled.`),
     blocks: [
-      credentialsBlock(data.email, data.temporaryPassword, passwordNote),
+      ...(data.hasAccount ? [credentialsBlock(data.email, data.temporaryPassword, passwordNote)] : []),
       detailsBlock("Admission details", [
         ["Student", `${data.firstName} ${data.surname}`],
         ["Student number", data.studentNumber],
@@ -53,7 +59,9 @@ export function renderAdmissionConfirmedEmail(data: AdmissionConfirmedData) {
         ["Application reference", data.reference],
       ]),
     ],
-    cta: { label: "Sign in to the student portal", url: loginUrl },
+    cta: data.hasAccount
+      ? { label: "Sign in to the student portal", url: loginUrl }
+      : { label: "Visit our website", url: data.siteUrl },
     supportEmail: data.supportEmail,
     signOff: SIGN_OFF,
     recipientEmail: data.email,
@@ -65,15 +73,21 @@ export function renderAdmissionConfirmedEmail(data: AdmissionConfirmedData) {
       `Dear ${data.firstName} ${data.surname},`,
       "",
       `Congratulations! You have been admitted to the ${data.programmeName} programme at ${SCHOOL}.`,
-      "Your student account has been created so you can access the student portal.",
-      "",
-      "YOUR LOGIN DETAILS",
-      `Sign-in page: ${loginUrl}`,
-      `Username: ${data.email}`,
-      data.temporaryPassword
-        ? `Temporary password: ${data.temporaryPassword}`
-        : "Password: use your existing password",
-      passwordNote,
+      ...(data.hasAccount
+        ? [
+            "Your student account has been created so you can access the student portal.",
+            "",
+            "YOUR LOGIN DETAILS",
+            `Sign-in page: ${loginUrl}`,
+            `Username: ${data.email}`,
+            data.temporaryPassword
+              ? `Temporary password: ${data.temporaryPassword}`
+              : "Password: use your existing password",
+            passwordNote,
+          ]
+        : [
+            "The Secretariat will complete your enrolment next. Your student portal login details will be emailed to you once you are enrolled.",
+          ]),
       "",
       "ADMISSION DETAILS",
       data.studentNumber && `Student number: ${data.studentNumber}`,

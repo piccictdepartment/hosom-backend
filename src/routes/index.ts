@@ -31,6 +31,12 @@ import { academicYearRouter } from "../modules/academic-years/academicYear.route
 import { learningRouter } from "../modules/learning/learning.routes.js";
 import { fileRouter } from "../modules/files/file.routes.js";
 import { assessmentRouter, attemptRouter } from "../modules/assessments/assessment.routes.js";
+import { requisitionRouter } from "../modules/requisitions/requisition.routes.js";
+import { archiveRouter } from "../modules/archive/archive.routes.js";
+import { reportRouter } from "../modules/reports/report.routes.js";
+import { communicationRouter } from "../modules/communications/communication.routes.js";
+import { notificationRouter } from "../modules/notifications/notification.routes.js";
+import { financeRouter } from "../modules/finance/finance.routes.js";
 
 export const apiRouter = Router();
 
@@ -51,6 +57,12 @@ export const apiMounts = [
   ["/courses/:courseId", courseAssignmentRouter],
   ["/payments", paymentRouter],
   ["/admissions", admissionRouter],
+  ["/requisitions", requisitionRouter],
+  ["/archive", archiveRouter],
+  ["/reports", reportRouter],
+  ["/communications", communicationRouter],
+  ["/notifications", notificationRouter],
+  ["/finance", financeRouter],
   ["/live-classes", liveClassRouter],
   ["/lecturers", lecturerRouter],
   ["/academic-periods", academicPeriodRouter],

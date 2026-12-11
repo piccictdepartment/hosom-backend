@@ -23,6 +23,7 @@ import {
   getSelectionBatchSchema,
   listSelectionBatchesSchema,
   submitSelectionBatchSchema,
+  admitApplicationsSchema,
   approveSelectionBatchSchema,
   trackApplicationSchema,
   enrolApplicationsSchema,
@@ -230,6 +231,30 @@ router.post(
   authorize(SECRETARIAT),
   validate(getSelectionBatchSchema),
   admissionController.finaliseAdmissions,
+);
+
+router.post(
+  "/selection-batches/:batchId/admit",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(admitApplicationsSchema),
+  admissionController.admitApplications,
+);
+
+router.post(
+  "/selection-batches/:batchId/notifications",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(getSelectionBatchSchema),
+  admissionController.sendAdmissionNotifications,
+);
+
+router.post(
+  "/selection-batches/:batchId/forward-to-enrolment",
+  authenticate,
+  authorize(SECRETARIAT),
+  validate(getSelectionBatchSchema),
+  admissionController.forwardToEnrolment,
 );
 
 router.post(

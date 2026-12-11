@@ -10,7 +10,30 @@ import type {
   getUserSchema,
   listUsersSchema,
   updateUserSchema,
+  updateMyProfileSchema,
 } from "./user.validation.js";
+
+const getMyProfile: RequestHandler = async (req, res) => {
+  const user = await userService.getById(req.user!.id);
+  sendSuccess(res, user);
+};
+
+const updateMyProfile: RequestHandler = async (req, res) => {
+  const { body } = res.locals.validated as z.infer<typeof updateMyProfileSchema>;
+  const user = await userService.updateMyProfile(req.user!.id, body);
+  sendSuccess(res, user);
+};
+
+const uploadMyProfileImage: RequestHandler = async (req, res) => {
+  const user = await userService.updateMyProfileImage(req.user!.id, req.file);
+  sendSuccess(res, user);
+};
+
+const getMyProfileImage: RequestHandler = async (req, res) => {
+  const image = await userService.getMyProfileImage(req.user!.id);
+  res.type(image.mimeType).setHeader("Cache-Control", "private, no-store");
+  res.sendFile(image.fullPath);
+};
 
 const create: RequestHandler = async (_req, res) => {
   const { body } = res.locals.validated as z.infer<
@@ -65,6 +88,10 @@ const remove: RequestHandler = async (_req, res) => {
 };
 
 export const userController = {
+  getMyProfile,
+  updateMyProfile,
+  uploadMyProfileImage,
+  getMyProfileImage,
   create,
   list,
   getById,

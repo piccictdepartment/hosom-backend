@@ -21,6 +21,7 @@ import type {
   getSelectionBatchSchema,
   listSelectionBatchesSchema,
   submitSelectionBatchSchema,
+  admitApplicationsSchema,
   approveSelectionBatchSchema,
   trackApplicationSchema,
   enrolApplicationsSchema,
@@ -255,6 +256,42 @@ const finaliseAdmissions: RequestHandler = async (_req, res) => {
   );
 };
 
+const admitApplications: RequestHandler = async (_req, res) => {
+  const { params, body } = res.locals.validated as z.infer<
+    typeof admitApplicationsSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.admitApplications(
+      params.batchId,
+      body.applicationIds,
+    ),
+  );
+};
+
+const sendAdmissionNotifications: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<
+    typeof getSelectionBatchSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.sendAdmissionNotifications(params.batchId),
+  );
+};
+
+const forwardToEnrolment: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<
+    typeof getSelectionBatchSchema
+  >;
+
+  sendSuccess(
+    res,
+    await admissionService.forwardToEnrolment(params.batchId),
+  );
+};
+
 const enrolApplications: RequestHandler = async (req, res) => {
   const { body } = res.locals.validated as z.infer<
     typeof enrolApplicationsSchema
@@ -346,6 +383,9 @@ export const admissionController = {
   submitSelectionBatch,
   approveSelectionBatch,
   finaliseAdmissions,
+  admitApplications,
+  sendAdmissionNotifications,
+  forwardToEnrolment,
   enrolApplications,
   uploadApplicationDocument,
   listApplicationDocuments,

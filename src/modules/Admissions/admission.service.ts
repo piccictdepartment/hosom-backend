@@ -1,6 +1,7 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 
+import { env } from "../../config/env.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { feeService } from "../payments/fee.service.js";
@@ -16,10 +17,13 @@ import type {
 } from "../../generated/prisma/client.js";
 import { localStorageService } from "../../integrations/storage/localStorage.service.js";
 import {
+  dispatchApplicationNotification,
   dispatchApplicationNotificationsInBackground,
   queueApplicationReceivedEmail,
 } from "../../integrations/email/applicationNotification.service.js";
-import { notifyEnrolment } from "../../integrations/email/notifications.js";
+import { isEmailEnabled } from "../../integrations/email/mailer.js";
+import { notifyAccountCreated, notifyEnrolment } from "../../integrations/email/notifications.js";
+import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
 
 import type {
   CreateIntakeInput,
@@ -48,6 +52,19 @@ function makeStudentNumber() {
     .replace(/-/g, "")
     .slice(0, 8)
     .toUpperCase()}`;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return entities[character]!;
+  });
 }
 
 export const admissionService = {
@@ -384,8 +401,11 @@ export const admissionService = {
     const application = await this.getApplication(applicationId);
 
     if (
+      application.status === "AWAITING_APPROVAL" ||
+      application.status === "SELECTED" ||
       application.status === "ADMITTED" ||
       application.status === "APPROVED" ||
+      application.status === "READY_FOR_ENROLMENT" ||
       application.status === "ENROLLED" ||
       application.status === "REJECTED" ||
       application.status === "WITHDRAWN"
@@ -693,9 +713,43 @@ export const admissionService = {
       );
     }
 
-    return admissionRepository.updateSelectionBatch(batchId, {
-      status: "SUBMITTED_FOR_APPROVAL",
-      submittedAt: new Date(),
+    const invalidApplication = batch.selections.find(
+      (selection) => selection.application.status !== "VERIFIED",
+    );
+    if (invalidApplication) {
+      throw new AppError(
+        400,
+        "APPLICATION_NOT_ELIGIBLE",
+        `Application ${invalidApplication.application.reference} is no longer qualified`,
+      );
+    }
+
+    return admissionRepository.transaction(async (tx) => {
+      const updatedBatch = await tx.admissionSelectionBatch.update({
+        where: { id: batchId },
+        data: {
+          status: "SUBMITTED_FOR_APPROVAL",
+          submittedAt: new Date(),
+        },
+      });
+
+      for (const selection of batch.selections) {
+        await tx.application.update({
+          where: { id: selection.applicationId },
+          data: { status: "AWAITING_APPROVAL" },
+        });
+        await tx.applicationActivity.create({
+          data: {
+            application: { connect: { id: selection.applicationId } },
+            action: "APPLICATION_SUBMITTED_FOR_APPROVAL",
+            previousStatus: "VERIFIED",
+            newStatus: "AWAITING_APPROVAL",
+            notes: `Application included in selection batch "${batch.name}"`,
+          },
+        });
+      }
+
+      return updatedBatch;
     });
   },
 
@@ -742,6 +796,30 @@ export const admissionService = {
         },
       });
 
+      for (const selection of batch.selections) {
+        const nextApplicationStatus: ApplicationStatus =
+          input.decision === "REJECTED"
+            ? "REJECTED"
+            : input.decision === "APPROVED" &&
+                selection.decision === "SELECTED"
+              ? "APPROVED"
+              : "VERIFIED";
+        await tx.application.update({
+          where: { id: selection.applicationId },
+          data: { status: nextApplicationStatus },
+        });
+        await tx.applicationActivity.create({
+          data: {
+            application: { connect: { id: selection.applicationId } },
+            actor: { connect: { id: approverId } },
+            action: `SELECTION_BATCH_${input.decision}`,
+            previousStatus: "AWAITING_APPROVAL",
+            newStatus: nextApplicationStatus,
+            notes: input.comments ?? `Selection batch ${input.decision.toLowerCase()}`,
+          },
+        });
+      }
+
       return {
         batch: updatedBatch,
         approval,
@@ -752,20 +830,11 @@ export const admissionService = {
   // --------------------------------------------------
   // FINALISE ADMISSIONS
   // Secretariat finalises an approved selection batch.
-  // Creates User and Student records for selected candidates.
+  // Confirms admission records and queues candidate notifications.
   // --------------------------------------------------
 
   async finaliseAdmissions(batchId: string) {
     const batch = await this.getSelectionBatch(batchId);
-
-    if (batch.status !== "APPROVED") {
-      throw new AppError(
-        400,
-        "BATCH_NOT_APPROVED",
-        "Only an approved selection batch can be finalised",
-      );
-    }
-
     const selected = batch.selections.filter(
       (selection) => selection.decision === "SELECTED",
     );
@@ -778,135 +847,87 @@ export const admissionService = {
       );
     }
 
+    return this.admitApplications(
+      batchId,
+      selected.map((selection) => selection.applicationId),
+    );
+  },
+
+  async admitApplications(batchId: string, applicationIds: string[]) {
+    const batch = await this.getSelectionBatch(batchId);
+    if (batch.status !== "APPROVED" && batch.status !== "FINALIZED") {
+      throw new AppError(
+        400,
+        "BATCH_NOT_APPROVED",
+        "Candidates can only be admitted after Head of Programs approval",
+      );
+    }
+
+    const uniqueIds = [...new Set(applicationIds)];
+    if (uniqueIds.length !== applicationIds.length) {
+      throw new AppError(
+        400,
+        "DUPLICATE_APPLICATION_SELECTION",
+        "An application can only be admitted once per request",
+      );
+    }
+
+    const selectedIds = new Set(
+      batch.selections
+        .filter((selection) => selection.decision === "SELECTED")
+        .map((selection) => selection.applicationId),
+    );
+    const invalidSelection = uniqueIds.find((id) => !selectedIds.has(id));
+    if (invalidSelection) {
+      throw new AppError(
+        400,
+        "APPLICATION_NOT_SELECTED",
+        "Only candidates selected in this approved batch can be admitted",
+      );
+    }
+
     const admissionNotificationIds: string[] = [];
 
     const result = await admissionRepository.transaction(async (tx) => {
-      const admissions: Array<{
-        applicationId: string;
-        userId: string;
-        studentId: string;
-        studentNumber: string;
-      }> = [];
+      const admissions: Array<{ applicationId: string }> = [];
+      const applications = await tx.application.findMany({
+        where: { id: { in: uniqueIds } },
+      });
+      if (applications.length !== uniqueIds.length) {
+        const foundIds = new Set(applications.map((application) => application.id));
+        const missingId = uniqueIds.find((id) => !foundIds.has(id));
+        throw new AppError(
+          404,
+          "APPLICATION_NOT_FOUND",
+          `Application ${missingId} was not found`,
+        );
+      }
 
-      for (const selection of selected) {
-        const application = await tx.application.findUnique({
-          where: {
-            id: selection.applicationId,
-          },
-          include: {
-            intakeProgram: {
-              include: {
-                intake: true,
-                program: true,
-              },
-            },
-          },
-        });
-
-        if (!application) {
+      for (const application of applications) {
+        const isReadyToAdmit =
+          application.status === "APPROVED" ||
+          application.status === "VERIFIED";
+        const isAlreadyAdmitted = [
+          "ADMITTED",
+          "READY_FOR_ENROLMENT",
+          "ENROLLED",
+        ].includes(application.status);
+        if (batch.status === "FINALIZED" && isReadyToAdmit) {
           throw new AppError(
-            404,
-            "APPLICATION_NOT_FOUND",
-            `Application ${selection.applicationId} was not found`,
+            409,
+            "BATCH_ALREADY_FINALIZED",
+            `Application ${application.reference} cannot be admitted after the batch is finalized`,
+          );
+        }
+        if (!isReadyToAdmit && !isAlreadyAdmitted) {
+          throw new AppError(
+            409,
+            "APPLICATION_NOT_APPROVED",
+            `Application ${application.reference} is not in an approvable status`,
           );
         }
 
-        // Check whether this application already has a Student record.
-        let student = await tx.student.findUnique({
-          where: {
-            applicationId: application.id,
-          },
-        });
-
-        let user;
-
-        if (student) {
-          user = await tx.user.findUnique({
-            where: {
-              id: student.userId,
-            },
-          });
-
-          if (!user) {
-            throw new AppError(
-              500,
-              "STUDENT_USER_NOT_FOUND",
-              "An existing student record has no associated user account",
-            );
-          }
-        } else {
-          // Reuse an existing STUDENT account if one exists.
-          user = await tx.user.findUnique({
-            where: {
-              email: application.email,
-            },
-          });
-
-          if (user && user.role !== "STUDENT") {
-            throw new AppError(
-              409,
-              "EMAIL_ALREADY_REGISTERED",
-              "The applicant's email is already registered to a non-student account. Resolve the account conflict before finalising admission.",
-            );
-          }
-
-          if (!user) {
-            // The generated password is random and is not exposed in API responses.
-            // A password-reset or account-activation workflow must deliver access.
-            const temporaryPassword = randomBytes(32).toString("base64url");
-            const passwordHash = await hashPassword(temporaryPassword);
-
-            user = await tx.user.create({
-              data: {
-                email: application.email,
-                passwordHash,
-                firstName: application.firstName,
-                middleName: application.middleName,
-                surname: application.surname,
-                phone: application.phone,
-                role: "STUDENT",
-                isActive: true,
-              },
-            });
-          }
-
-          const existingStudentForUser = await tx.student.findUnique({
-            where: {
-              userId: user.id,
-            },
-          });
-
-          if (existingStudentForUser) {
-            throw new AppError(
-              409,
-              "USER_ALREADY_LINKED_TO_STUDENT",
-              "This user account is already linked to another student record",
-            );
-          }
-
-          student = await tx.student.create({
-            data: {
-              user: {
-                connect: {
-                  id: user.id,
-                },
-              },
-              application: {
-                connect: {
-                  id: application.id,
-                },
-              },
-              studentNumber: makeStudentNumber(),
-              gender: application.gender,
-              address: application.residentialAddress,
-              district: application.district,
-              program: application.intakeProgram.program.name,
-              intake: application.intakeProgram.intake.name,
-              modeOfLearning: application.learningMode,
-              status: "ACTIVE",
-            },
-          });
-        }
+        if (!isReadyToAdmit) continue;
 
         await tx.application.update({
           where: {
@@ -931,66 +952,71 @@ export const admissionService = {
           },
         });
 
-        // Persist the notification; it is emailed (with login details) once the transaction commits.
-        const admissionNotification = await tx.applicationNotification.create({
-          data: {
-            application: {
-              connect: {
-                id: application.id,
-              },
-            },
-            recipientEmail: application.email,
-            notificationType: "ADMISSION_CONFIRMED",
-            status: "PENDING",
-          },
-        });
-        admissionNotificationIds.push(admissionNotification.id);
-
-        admissions.push({
-          applicationId: application.id,
-          userId: user.id,
-          studentId: student.id,
-          studentNumber: student.studentNumber ?? "",
-        });
-      }
-
-      // Candidates marked NOT_SELECTED are rejected at finalisation.
-      const notSelected = batch.selections.filter(
-        (selection) => selection.decision === "NOT_SELECTED",
-      );
-
-      for (const selection of notSelected) {
-        await tx.application.update({
+        const existingNotification = await tx.applicationNotification.findFirst({
           where: {
-            id: selection.applicationId,
-          },
-          data: {
-            status: "REJECTED",
+            applicationId: application.id,
+            notificationType: "ADMISSION_CONFIRMED",
           },
         });
-
-        await tx.applicationActivity.create({
-          data: {
-            application: {
-              connect: {
-                id: selection.applicationId,
-              },
+        if (!existingNotification) {
+          const admissionNotification = await tx.applicationNotification.create({
+            data: {
+              application: { connect: { id: application.id } },
+              recipientEmail: application.email,
+              notificationType: "ADMISSION_CONFIRMED",
+              status: "PENDING",
             },
-            action: "APPLICATION_NOT_SELECTED",
-            newStatus: "REJECTED",
-            notes: "Application was not selected in the approved admission batch",
-          },
-        });
+          });
+          admissionNotificationIds.push(admissionNotification.id);
+        }
+
+        admissions.push({ applicationId: application.id });
       }
 
-      await tx.admissionSelectionBatch.update({
+      const batchCandidates = await tx.application.findMany({
         where: {
-          id: batchId,
+          id: { in: [...selectedIds] },
         },
-        data: {
-          status: "FINALIZED",
-        },
+        select: { id: true, status: true },
       });
+      const batchIsComplete =
+        batchCandidates.length === selectedIds.size &&
+        batchCandidates.every((application) =>
+          ["ADMITTED", "READY_FOR_ENROLMENT", "ENROLLED"].includes(
+            application.status,
+          ),
+        );
+
+      if (batchIsComplete) {
+        for (const selection of batch.selections.filter(
+          (item) => item.decision === "NOT_SELECTED",
+        )) {
+          const application = await tx.application.findUnique({
+            where: { id: selection.applicationId },
+            select: { status: true },
+          });
+          if (!application || application.status === "REJECTED") continue;
+
+          await tx.application.update({
+            where: { id: selection.applicationId },
+            data: { status: "REJECTED" },
+          });
+          await tx.applicationActivity.create({
+            data: {
+              application: { connect: { id: selection.applicationId } },
+              action: "APPLICATION_NOT_SELECTED",
+              previousStatus: application.status,
+              newStatus: "REJECTED",
+              notes: "Application was not selected in the approved admission batch",
+            },
+          });
+        }
+
+        await tx.admissionSelectionBatch.update({
+          where: { id: batchId },
+          data: { status: "FINALIZED" },
+        });
+      }
 
       return {
         batchId,
@@ -999,19 +1025,139 @@ export const admissionService = {
       };
     });
 
+    // Emailed over SMTP once the transaction has committed; failures are retried by the email job.
     dispatchApplicationNotificationsInBackground(admissionNotificationIds);
 
     return result;
   },
 
+  async sendAdmissionNotifications(batchId: string) {
+    const batch = await this.getSelectionBatch(batchId);
+    if (batch.status !== "APPROVED" && batch.status !== "FINALIZED") {
+      throw new AppError(
+        400,
+        "BATCH_NOT_FINALIZED",
+        "Admission notifications can only be sent for an approved batch",
+      );
+    }
+
+    if (!isEmailEnabled()) {
+      throw new AppError(
+        503,
+        "EMAIL_PROVIDER_NOT_CONFIGURED",
+        "Configure SYSTEM_SMTP_HOST before sending admission notifications",
+      );
+    }
+
+    const where = {
+      notificationType: "ADMISSION_CONFIRMED" as const,
+      application: {
+        is: {
+          status: { in: ["ADMITTED", "READY_FOR_ENROLMENT", "ENROLLED"] as ApplicationStatus[] },
+          selections: { some: { batchId } },
+        },
+      },
+    };
+
+    const notifications = await prisma.applicationNotification.findMany({
+      where: { ...where, status: { in: ["PENDING", "FAILED"] } },
+      select: { id: true },
+      orderBy: { createdAt: "asc" },
+    });
+
+    for (const notification of notifications) {
+      await dispatchApplicationNotification(notification.id);
+    }
+
+    const outcomes = await prisma.applicationNotification.findMany({
+      where: { id: { in: notifications.map((notification) => notification.id) } },
+      select: {
+        status: true,
+        failureReason: true,
+        application: { select: { reference: true } },
+      },
+    });
+    const failures = outcomes
+      .filter((outcome) => outcome.status !== "SENT")
+      .map((outcome) => ({
+        applicationReference: outcome.application.reference,
+        reason: outcome.failureReason ?? "Email delivery failed",
+      }));
+
+    return {
+      sentCount: outcomes.length - failures.length,
+      failedCount: failures.length,
+      failures,
+    };
+  },
+
+  async forwardToEnrolment(batchId: string) {
+    const batch = await this.getSelectionBatch(batchId);
+    if (batch.status !== "APPROVED" && batch.status !== "FINALIZED") {
+      throw new AppError(
+        400,
+        "BATCH_NOT_FINALIZED",
+        "Only approved admissions can be forwarded to Enrolment",
+      );
+    }
+
+    const selectedIds = batch.selections
+      .filter((selection) => selection.decision === "SELECTED")
+      .map((selection) => selection.applicationId);
+
+    return admissionRepository.transaction(async (tx) => {
+      const applications = await tx.application.findMany({
+        where: { id: { in: selectedIds } },
+        select: { id: true, reference: true, status: true },
+      });
+      const invalid = applications.find(
+        (application) =>
+          ![
+            "APPROVED",
+            "ADMITTED",
+            "READY_FOR_ENROLMENT",
+            "ENROLLED",
+          ].includes(application.status),
+      );
+      if (invalid) {
+        throw new AppError(
+          409,
+          "APPLICATION_NOT_READY_TO_FORWARD",
+          `Application ${invalid.reference} is not ready to be forwarded`,
+        );
+      }
+
+      const toForward = applications.filter(
+        (application) => application.status === "ADMITTED",
+      );
+      for (const application of toForward) {
+        await tx.application.update({
+          where: { id: application.id },
+          data: { status: "READY_FOR_ENROLMENT" },
+        });
+        await tx.applicationActivity.create({
+          data: {
+            application: { connect: { id: application.id } },
+            action: "APPLICATION_FORWARDED_TO_ENROLMENT",
+            previousStatus: "ADMITTED",
+            newStatus: "READY_FOR_ENROLMENT",
+            notes: "Confirmed admission forwarded to Secretariat Enrolment",
+          },
+        });
+      }
+      return { forwardedCount: toForward.length };
+    });
+  },
+
   // --------------------------------------------------
   // SECRETARIAT ENROLMENT
-  // Enrols one or more admitted applications into the intake.
+  // Creates student records and enrols forwarded applications.
   // --------------------------------------------------
 
   async enrolApplications(applicationIds: string[], actorId: string) {
     const uniqueIds = [...new Set(applicationIds)];
     const enrolmentEmails: Array<{ studentId: string; academicPeriodId: string; programId: string }> = [];
+    const newAccounts: Array<{ userId: string; password: string }> = [];
 
     const result = await admissionRepository.transaction(async (tx) => {
       const applications = await tx.application.findMany({
@@ -1024,8 +1170,14 @@ export const admissionService = {
           student: true,
           intakeProgram: {
             include: {
+              intake: {
+                select: {
+                  name: true,
+                },
+              },
               program: {
                 select: {
+                  name: true,
                   referenceProgramId: true,
                 },
               },
@@ -1062,10 +1214,7 @@ export const admissionService = {
       }> = [];
 
       for (const application of applications) {
-        if (
-          application.status !== "ADMITTED" &&
-          application.status !== "READY_FOR_ENROLMENT"
-        ) {
+        if (application.status !== "READY_FOR_ENROLMENT") {
           throw new AppError(
             400,
             "APPLICATION_NOT_ELIGIBLE_FOR_ENROLMENT",
@@ -1073,12 +1222,67 @@ export const admissionService = {
           );
         }
 
-        if (!application.student) {
-          throw new AppError(
-            400,
-            "STUDENT_RECORD_MISSING",
-            `Application ${application.reference} has no student record. Finalise admissions first.`,
-          );
+        let student = application.student;
+        if (!student) {
+          let user = await tx.user.findUnique({
+            where: { email: application.email },
+          });
+          if (user && user.role !== "STUDENT") {
+            throw new AppError(
+              409,
+              "EMAIL_ALREADY_REGISTERED",
+              "The applicant's email is already registered to a non-student account. Resolve the account conflict before enrolment.",
+            );
+          }
+          if (!user) {
+            // Emailed to the student (with their student number) once the transaction commits.
+            const temporaryPassword = generateTemporaryPassword();
+            const passwordHash = await hashPassword(temporaryPassword);
+            user = await tx.user.create({
+              data: {
+                email: application.email,
+                passwordHash,
+                firstName: application.firstName,
+                middleName: application.middleName,
+                surname: application.surname,
+                phone: application.phone,
+                role: "STUDENT",
+                isActive: true,
+              },
+            });
+            newAccounts.push({ userId: user.id, password: temporaryPassword });
+          }
+
+          const existingStudentForUser = await tx.student.findUnique({
+            where: { userId: user.id },
+          });
+          if (existingStudentForUser) {
+            throw new AppError(
+              409,
+              "USER_ALREADY_LINKED_TO_STUDENT",
+              "This user account is already linked to another student record",
+            );
+          }
+
+          student = await tx.student.create({
+            data: {
+              user: { connect: { id: user.id } },
+              application: { connect: { id: application.id } },
+              studentNumber: makeStudentNumber(),
+              gender: application.gender,
+              address: application.residentialAddress,
+              district: application.district,
+              program: application.intakeProgram.program.name,
+              intake: application.intakeProgram.intake.name,
+              modeOfLearning: application.learningMode,
+              status: "ACTIVE",
+            },
+          });
+        } else if (!student.studentNumber) {
+          student = await tx.student.update({
+            where: { id: student.id },
+            data: { studentNumber: makeStudentNumber() },
+          });
         }
 
         await tx.application.update({
@@ -1095,14 +1299,14 @@ export const admissionService = {
           const programEnrollment = await tx.programEnrollment.upsert({
             where: {
               studentId_programId_academicPeriodId: {
-                studentId: application.student.id,
+                studentId: student.id,
                 programId,
                 academicPeriodId: targetPeriod.id,
               },
             },
             update: { status: "ACTIVE" },
             create: {
-              studentId: application.student.id,
+              studentId: student.id,
               programId,
               academicPeriodId: targetPeriod.id,
               status: "ACTIVE",
@@ -1110,15 +1314,15 @@ export const admissionService = {
           });
 
           await feeService.assignFeesForProgramEnrollment(tx, {
-            studentId: application.student.id,
+            studentId: student.id,
             programId,
             academicPeriodId: targetPeriod.id,
           });
 
           enrolmentEmails.push({
-            studentId: application.student.id,
-            academicPeriodId: targetPeriod.id,
+            studentId: student.id,
             programId,
+            academicPeriodId: targetPeriod.id,
           });
 
           const periodCourses = await tx.course.findMany({
@@ -1133,7 +1337,7 @@ export const admissionService = {
           if (periodCourses.length > 0) {
             const existingEnrollments = await tx.enrollment.findMany({
               where: {
-                studentId: application.student.id,
+                studentId: student.id,
                 academicPeriodId: targetPeriod.id,
                 courseId: { in: periodCourses.map((c) => c.id) },
               },
@@ -1149,7 +1353,7 @@ export const admissionService = {
             if (toCreate.length > 0) {
               await tx.enrollment.createMany({
                 data: toCreate.map((c) => ({
-                  studentId: application.student!.id,
+                  studentId: student.id,
                   courseId: c.id,
                   academicPeriodId: targetPeriod.id,
                   programEnrollmentId: programEnrollment.id,
@@ -1180,8 +1384,8 @@ export const admissionService = {
 
         enrolled.push({
           applicationId: application.id,
-          studentId: application.student.id,
-          studentNumber: application.student.studentNumber ?? "",
+          studentId: student.id,
+          studentNumber: student.studentNumber ?? "",
         });
       }
 
@@ -1191,6 +1395,28 @@ export const admissionService = {
       };
     });
 
+    if (newAccounts.length > 0) {
+      const students = await prisma.student.findMany({
+        where: { userId: { in: newAccounts.map((account) => account.userId) } },
+        select: {
+          userId: true,
+          studentNumber: true,
+          user: { select: { email: true, firstName: true, surname: true } },
+        },
+      });
+      for (const student of students) {
+        const account = newAccounts.find((item) => item.userId === student.userId);
+        if (!account) continue;
+        notifyAccountCreated({
+          email: student.user.email,
+          firstName: student.user.firstName,
+          surname: student.user.surname,
+          role: "STUDENT",
+          password: account.password,
+          studentNumber: student.studentNumber,
+        });
+      }
+    }
     for (const enrolment of enrolmentEmails) notifyEnrolment(enrolment);
 
     return result;

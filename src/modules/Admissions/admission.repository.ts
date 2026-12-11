@@ -420,7 +420,24 @@ export const admissionRepository = {
         intake: true,
         selections: {
           include: {
-            application: true,
+            application: {
+              include: {
+                intakeProgram: {
+                  include: { intake: true, program: true },
+                },
+                notifications: {
+                  select: {
+                    id: true,
+                    notificationType: true,
+                    status: true,
+                    sentAt: true,
+                  },
+                },
+                student: {
+                  select: { id: true, studentNumber: true, status: true },
+                },
+              },
+            },
           },
         },
       },
@@ -434,7 +451,24 @@ export const admissionRepository = {
         intake: true,
         selections: {
           include: {
-            application: true,
+            application: {
+              include: {
+                intakeProgram: {
+                  include: { intake: true, program: true },
+                },
+                notifications: {
+                  select: {
+                    id: true,
+                    notificationType: true,
+                    status: true,
+                    sentAt: true,
+                  },
+                },
+                student: {
+                  select: { id: true, studentNumber: true, status: true },
+                },
+              },
+            },
           },
         },
         approvals: {
@@ -473,7 +507,24 @@ export const admissionRepository = {
         intake: true,
         selections: {
           include: {
-            application: true,
+            application: {
+              include: {
+                intakeProgram: {
+                  include: { intake: true, program: true },
+                },
+                notifications: {
+                  select: {
+                    id: true,
+                    notificationType: true,
+                    status: true,
+                    sentAt: true,
+                  },
+                },
+                student: {
+                  select: { id: true, studentNumber: true, status: true },
+                },
+              },
+            },
           },
         },
         approvals: {
@@ -525,7 +576,24 @@ export const admissionRepository = {
         intake: true,
         selections: {
           include: {
-            application: true,
+            application: {
+              include: {
+                intakeProgram: {
+                  include: { intake: true, program: true },
+                },
+                notifications: {
+                  select: {
+                    id: true,
+                    notificationType: true,
+                    status: true,
+                    sentAt: true,
+                  },
+                },
+                student: {
+                  select: { id: true, studentNumber: true, status: true },
+                },
+              },
+            },
           },
         },
       },

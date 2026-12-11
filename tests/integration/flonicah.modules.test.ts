@@ -36,6 +36,10 @@ async function createAdminToken() {
 }
 
 async function resetDb() {
+  await prisma.feeReceipt.deleteMany();
+  await prisma.feePayment.deleteMany();
+  await prisma.studentFeeAccount.deleteMany();
+  await prisma.feeStructure.deleteMany();
   await prisma.assignmentSubmission.deleteMany();
   await prisma.assignment.deleteMany();
   await prisma.learningMaterial.deleteMany();
@@ -61,6 +65,74 @@ after(async () => {
   } finally {
     await prisma.$disconnect();
   }
+});
+
+test("event categories are saved and filterable in the event workspace", async () => {
+  const token = await createAdminToken();
+  const created = await request(app)
+    .post("/api/communications/events")
+    .set("Authorization", `Bearer ${token}`)
+    .send({
+      title: "Graduation rehearsal",
+      description: "Rehearsal for graduating students.",
+      location: "Main hall",
+      spoc: "Mary Tembo",
+      startsAt: "2030-07-14T09:00:00.000Z",
+      category: "GRADUATION",
+      audience: "ALL_USERS",
+    })
+    .expect(201);
+  assert.equal(created.body.data.category, "GRADUATION");
+
+  const matching = await request(app)
+    .get("/api/communications/events?category=GRADUATION")
+    .set("Authorization", `Bearer ${token}`)
+    .expect(200);
+  assert.equal(matching.body.data.items.length, 1);
+  assert.equal(matching.body.data.items[0].category, "GRADUATION");
+
+  const otherCategory = await request(app)
+    .get("/api/communications/events?category=ACADEMIC")
+    .set("Authorization", `Bearer ${token}`)
+    .expect(200);
+  assert.equal(otherCategory.body.data.items.length, 0);
+});
+
+test("authenticated users can add missing profile details but cannot replace saved values", async () => {
+  const passwordHash = await hashPassword("TestProfilePassword123!");
+  const user = await prisma.user.create({
+    data: {
+      firstName: "Profile",
+      surname: "User",
+      email: "profile-user@hosom.test",
+      passwordHash,
+      role: "LECTURER",
+    },
+  });
+  const session = await authService.createSessionToken(user.id, user.role);
+  const auth = { Authorization: `Bearer ${session.token}` };
+
+  const added = await request(app)
+    .patch("/api/users/me")
+    .set(auth)
+    .send({ jobTitle: "Lecturer", profileDetails: { officePhone: "12345" } })
+    .expect(200);
+  assert.equal(added.body.data.jobTitle, "Lecturer");
+  assert.equal(added.body.data.profileDetails.officePhone, "12345");
+
+  const changedField = await request(app)
+    .patch("/api/users/me")
+    .set(auth)
+    .send({ firstName: "Changed" })
+    .expect(409);
+  assert.equal(changedField.body.error.code, "PROFILE_FIELD_ALREADY_SET");
+
+  const changedDetail = await request(app)
+    .patch("/api/users/me")
+    .set(auth)
+    .send({ profileDetails: { officePhone: "54321" } })
+    .expect(409);
+  assert.equal(changedDetail.body.error.code, "PROFILE_DETAIL_ALREADY_SET");
 });
 
 test("Tuesday Auth API: roles, protected staff registration, login, active check, session revocation on logout, and password reset", async () => {
@@ -555,4 +627,195 @@ test("Programme, course and enrolment APIs enforce the student lifecycle and cou
     .expect(200);
   assert.equal(myCourses.body.data.length, 1);
   assert.equal(myCourses.body.data[0].id, courseId);
+});
+
+test("Finance fee scopes include admissions-enrolled students and students see only their own balances", async () => {
+  const passwordHash = await hashPassword("TestFinancePassword123!");
+  const financeUser = await prisma.user.create({
+    data: {
+      firstName: "Test",
+      surname: "Finance",
+      email: "test-finance@hosom.test",
+      passwordHash,
+      role: "FINANCE",
+    },
+  });
+  const financeToken = (await authService.createSessionToken(
+    financeUser.id,
+    financeUser.role,
+  )).token;
+
+  const program = await prisma.program.create({
+    data: {
+      code: "FEE-TEST",
+      name: "Fee Test Programme",
+      awardType: "Certificate",
+    },
+  });
+  const academicPeriod = await prisma.academicPeriod.create({
+    data: {
+      name: "Fee Test Semester",
+      academicYear: "2026",
+      semester: "Semester 2",
+      isCurrent: true,
+    },
+  });
+
+  async function createStudent(
+    firstName: string,
+    email: string,
+    studentNumber: string,
+  ) {
+    const user = await prisma.user.create({
+      data: {
+        firstName,
+        surname: "Student",
+        email,
+        passwordHash,
+        role: "STUDENT",
+      },
+    });
+    const student = await prisma.student.create({
+      data: {
+        userId: user.id,
+        studentNumber,
+        program: program.name,
+        status: "ACTIVE",
+      },
+    });
+    const token = (await authService.createSessionToken(
+      user.id,
+      user.role,
+    )).token;
+
+    return { student, token };
+  }
+
+  const firstStudent = await createStudent(
+    "First",
+    "first-fee-student@hosom.test",
+    "FEE-TEST-001",
+  );
+  const secondStudent = await createStudent(
+    "Second",
+    "second-fee-student@hosom.test",
+    "FEE-TEST-002",
+  );
+
+  const programmeFee = await request(app)
+    .post("/api/payments/fee-structures")
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({
+      name: "Programme fee",
+      amount: 120000,
+      academicPeriodId: academicPeriod.id,
+      programId: program.id,
+    })
+    .expect(201);
+  const individualFee = await request(app)
+    .post("/api/payments/fee-structures")
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({
+      name: "Individual materials fee",
+      amount: 25000,
+      academicPeriodId: academicPeriod.id,
+      studentId: firstStudent.student.id,
+    })
+    .expect(201);
+
+  await request(app)
+    .post("/api/payments/fee-structures")
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({
+      name: "Invalid overlapping scope",
+      amount: 1000,
+      academicPeriodId: academicPeriod.id,
+      programId: program.id,
+      studentId: firstStudent.student.id,
+    })
+    .expect(400);
+
+  const programmeGeneration = await request(app)
+    .post(
+      `/api/payments/fee-structures/${programmeFee.body.data.id}/generate-accounts`,
+    )
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({})
+    .expect(200);
+  assert.equal(programmeGeneration.body.data.eligibleStudents, 2);
+  assert.equal(programmeGeneration.body.data.created, 2);
+
+  await request(app)
+    .patch(`/api/payments/fee-structures/${programmeFee.body.data.id}`)
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({ programId: null, studentId: firstStudent.student.id })
+    .expect(409);
+
+  const individualGeneration = await request(app)
+    .post(
+      `/api/payments/fee-structures/${individualFee.body.data.id}/generate-accounts`,
+    )
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({})
+    .expect(200);
+  assert.equal(individualGeneration.body.data.eligibleStudents, 1);
+  assert.equal(individualGeneration.body.data.created, 1);
+
+  const firstAccounts = await request(app)
+    .get("/api/payments/my-fee-accounts")
+    .query({ studentId: secondStudent.student.id })
+    .set("Authorization", `Bearer ${firstStudent.token}`)
+    .expect(200);
+  assert.equal(firstAccounts.body.data.length, 2);
+  assert.ok(
+    firstAccounts.body.data.every(
+      (account: { student: { studentNumber: string } }) =>
+        account.student.studentNumber === firstStudent.student.studentNumber,
+    ),
+  );
+  assert.equal(
+    firstAccounts.body.data.reduce(
+      (total: number, account: { amountDue: string }) =>
+        total + Number(account.amountDue),
+      0,
+    ),
+    145000,
+  );
+
+  const secondAccounts = await request(app)
+    .get("/api/payments/my-fee-accounts")
+    .set("Authorization", `Bearer ${secondStudent.token}`)
+    .expect(200);
+  assert.equal(secondAccounts.body.data.length, 1);
+  assert.equal(
+    secondAccounts.body.data[0].student.studentNumber,
+    secondStudent.student.studentNumber,
+  );
+  assert.equal(
+    Number(secondAccounts.body.data[0].amountDue),
+    120000,
+  );
+
+  await request(app)
+    .post(
+      `/api/payments/fee-accounts/${firstAccounts.body.data[0].id}/payments`,
+    )
+    .set("Authorization", `Bearer ${financeToken}`)
+    .send({ amount: 1000, method: "CASH", reference: "FEE-TEST-RECEIPT" })
+    .expect(201);
+
+  const refreshedFirstAccounts = await request(app)
+    .get("/api/payments/my-fee-accounts")
+    .set("Authorization", `Bearer ${firstStudent.token}`)
+    .expect(200);
+  const recordedPayment = refreshedFirstAccounts.body.data
+    .flatMap((account: { payments: { receipt: { receiptNumber: string } }[] }) =>
+      account.payments,
+    )[0];
+  assert.ok(recordedPayment?.receipt?.receiptNumber);
+
+  await request(app)
+    .get("/api/payments/fee-accounts")
+    .set("Authorization", `Bearer ${firstStudent.token}`)
+    .expect(403);
 });

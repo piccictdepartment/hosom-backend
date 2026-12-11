@@ -62,8 +62,28 @@ async function buildMessage(notification: LoadedNotification): Promise<OutgoingE
       };
 
     case "ADMISSION_CONFIRMED": {
+      // Under the admit-then-enrol flow the portal account is created at enrolment,
+      // so an admission email may go out before the student record exists.
       const student = application.student;
-      if (!student) throw new Error("Admitted application has no student record");
+      if (!student) {
+        return {
+          to: notification.recipientEmail,
+          ...renderAdmissionConfirmedEmail({
+            firstName: application.firstName,
+            surname: application.surname,
+            email: notification.recipientEmail,
+            reference: application.reference,
+            studentNumber: null,
+            programmeName,
+            intakeName,
+            learningMode: application.learningMode,
+            temporaryPassword: null,
+            hasAccount: false,
+            siteUrl: env.PUBLIC_SITE_URL,
+            supportEmail: supportEmail(),
+          }),
+        };
+      }
 
       let temporaryPassword: string | null = null;
       if (student.user.loggedInAt === null) {
@@ -86,6 +106,7 @@ async function buildMessage(notification: LoadedNotification): Promise<OutgoingE
           intakeName,
           learningMode: application.learningMode,
           temporaryPassword,
+          hasAccount: true,
           siteUrl: env.PUBLIC_SITE_URL,
           supportEmail: supportEmail(),
         }),

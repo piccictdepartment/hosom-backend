@@ -68,10 +68,24 @@ async function resolveSubmission(userId: string, role: Role, storageKey: string)
   return { fileName: submission.attachmentName ?? path.basename(storageKey), mimeType: submission.attachmentMimeType, allowDownload: true };
 }
 
+async function resolveFeeProof(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
+  const payment = await prisma.feePayment.findFirst({
+    where: { proofUrl: storageService.buildDownloadUrl(storageKey) },
+    select: { proofName: true, proofMimeType: true, studentFeeAccount: { select: { student: { select: { userId: true } } } } },
+  });
+  if (!payment) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  const isOwner = payment.studentFeeAccount.student.userId === userId;
+  if (!isOwner && role !== "FINANCE" && role !== "SYSTEM_ADMIN") {
+    throw new AppError(403, "FORBIDDEN", "Only Finance and the student can open this proof of payment");
+  }
+  return { fileName: payment.proofName ?? path.basename(storageKey), mimeType: payment.proofMimeType, allowDownload: true };
+}
+
 const resolvers: Record<string, (userId: string, role: Role, storageKey: string) => Promise<ResolvedFile>> = {
   materials: resolveMaterial,
   assignments: resolveAssignment,
   submissions: resolveSubmission,
+  "fee-proofs": resolveFeeProof,
 };
 
 const download: RequestHandler = async (req, res) => {

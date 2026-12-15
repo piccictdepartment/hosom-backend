@@ -6,6 +6,7 @@ import type {
   FinanceReportCategory,
   Prisma,
 } from "../../generated/prisma/client.js";
+import { feeService } from "../payments/fee.service.js";
 import { storageService } from "../../integrations/storage/storage.service.js";
 
 type Period = { from?: string; to?: string };
@@ -140,6 +141,7 @@ async function buildReport(category: FinanceReportCategory, period: Period) {
   const paidAt = createdAt;
 
   if (category === "BALANCES") {
+    await feeService.refreshOverdueAccounts();
     const groups = await prisma.studentFeeAccount.groupBy({
       by: ["status"],
       where: createdAt ? { createdAt } : {},

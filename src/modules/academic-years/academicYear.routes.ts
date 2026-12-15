@@ -12,6 +12,7 @@ import {
   pauseYear,
   planTerms,
   programmeStudentsWhere,
+  sameIntake,
   startBlockers,
   startYear,
   syncEnrolments,
@@ -20,9 +21,12 @@ import {
   yearState,
   type Actor,
 } from "./academicYear.service.js";
+import { linkHopCatalogue } from "../hop-programs/catalogueLink.service.js";
+import { notifyLater } from "../notifications/notification.service.js";
 
 /**
- * Academic years (e.g. 2026/2027): their terms, the programmes offered and the classes taught in each.
+ * Academic years (e.g. 2026/2027): their semesters (terms), the programmes offered, each programme's intakes,
+ * and the courses each intake takes semester by semester (stored as classes).
  * The Head of Programs manages them; the Head of HOSOM and other leaders can view them.
  */
 
@@ -115,6 +119,7 @@ const addClassesSchema = z.object({
   body: z
     .object({
       yearProgramId: uuid,
+      yearIntakeId: uuid.optional().nullable(),
       termId: uuid,
       courses: z.array(z.object({ courseId: uuid, yearOfStudy }).strict()).min(1).max(100),
       notes,
@@ -122,6 +127,34 @@ const addClassesSchema = z.object({
     .strict(),
 });
 const classSchema = z.object({ params: z.object({ id: uuid, classId: uuid }) });
+const intakeName = z.string().trim().min(2).max(120).transform((value) => value.replace(/\s+/g, " "));
+const addIntakesSchema = z.object({
+  params: z.object({ id: uuid, assignmentId: uuid }),
+  body: z
+    .object({
+      intakes: z
+        .array(
+          // Only intakes created under Intake Management can be added; the name always comes from the intake.
+          z.object({ intakeId: uuid, notes }).strict(),
+        )
+        .min(1)
+        .max(20),
+    })
+    .strict(),
+});
+const yearIntakeSchema = z.object({ params: z.object({ id: uuid, yearIntakeId: uuid }) });
+const updateIntakeSchema = z.object({
+  params: z.object({ id: uuid, yearIntakeId: uuid }),
+  body: z
+    .object({ name: intakeName.optional(), notes })
+    .strict()
+    .refine((value) => Object.keys(value).length > 0, { message: "Provide at least one field to update" }),
+});
+const copyIntakeSchema = z.object({
+  params: z.object({ id: uuid, yearIntakeId: uuid }),
+  body: z.object({ fromIntakeId: uuid }).strict(),
+});
+const assignmentParamsSchema = z.object({ params: z.object({ id: uuid, assignmentId: uuid }) });
 const updateClassSchema = z.object({
   params: z.object({ id: uuid, classId: uuid }),
   body: z
@@ -144,6 +177,10 @@ const yearInclude = {
     include: {
       program: programSelect,
       assignedBy: personSelect,
+      intakes: {
+        include: { intake: { select: { id: true, code: true, name: true, status: true } } },
+        orderBy: [{ createdAt: "asc" }, { name: "asc" }],
+      },
       classes: {
         include: {
           course: {
@@ -157,6 +194,7 @@ const yearInclude = {
             },
           },
           term: { select: { id: true, name: true, semester: true } },
+          yearIntake: { select: { id: true, name: true } },
         },
         orderBy: { course: { code: "asc" } },
       },
@@ -170,52 +208,82 @@ type YearRecord = Prisma.AcademicYearGetPayload<{ include: typeof yearInclude }>
 /** Adds lifecycle, readiness and enrolment figures to stored years. */
 async function present(years: YearRecord[]) {
   const termIds = years.flatMap((year) => year.terms.map((term) => term.id));
-  const [enrolments, programmeEnrolments] = termIds.length
-    ? await Promise.all([
-        prisma.enrollment.groupBy({
-          by: ["courseId", "academicPeriodId"],
-          where: { academicPeriodId: { in: termIds }, status: { in: ["ACTIVE", "COMPLETED"] } },
-          _count: { _all: true },
-        }),
-        prisma.programEnrollment.findMany({
-          where: { academicPeriodId: { in: termIds } },
-          select: { studentId: true, programId: true, academicPeriodId: true },
-        }),
-      ])
-    : [[], []];
+  const enrolments = termIds.length
+    ? await prisma.enrollment.findMany({
+        where: { academicPeriodId: { in: termIds }, status: { in: ["ACTIVE", "COMPLETED"] } },
+        select: {
+          studentId: true,
+          courseId: true,
+          academicPeriodId: true,
+          programEnrollment: { select: { programId: true } },
+          student: { select: { intake: true } },
+        },
+      })
+    : [];
 
-  // Students who would be enrolled, counted once per programme, only for years still to run.
+  // Students who would be enrolled, by programme and intake, only for years still to run.
   const openProgrammes = new Map<string, { id: string; code: string; name: string }>();
   for (const year of years) {
     if (year.closedAt) continue;
     for (const row of year.programs) openProgrammes.set(row.programId, row.program);
   }
-  const eligible = new Map<string, number>();
+  const intakeCounts = new Map<string, { intake: string | null; count: number }[]>();
   await Promise.all(
     [...openProgrammes.values()].map(async (program) => {
-      eligible.set(program.id, await prisma.student.count({ where: programmeStudentsWhere(program) }));
+      const groups = await prisma.student.groupBy({ by: ["intake"], where: programmeStudentsWhere(program), _count: { _all: true } });
+      intakeCounts.set(
+        program.id,
+        groups.map((group) => ({ intake: group.intake, count: group._count._all })),
+      );
     }),
   );
+  const countIn = (programId: string, intake?: string) =>
+    (intakeCounts.get(programId) ?? []).filter((group) => intake === undefined || sameIntake(group.intake, intake)).reduce((sum, group) => sum + group.count, 0);
 
   return years.map((year) => {
-    const yearTerms = new Set(year.terms.map((term) => term.id));
-    const mine = programmeEnrolments.filter((row) => yearTerms.has(row.academicPeriodId));
-    const studentsIn = (programId?: string) =>
-      new Set(mine.filter((row) => !programId || row.programId === programId).map((row) => row.studentId)).size;
-    const offered = year.programs.filter((row) => row.status === "OFFERED");
     const state = yearState(year);
+    /** Enrolments in one class: its course, in its term, for its programme's students (and its intake, when it has one). */
+    const classRows = (programId: string, item: { courseId: string; termId: string; yearIntake: { name: string } | null }) =>
+      enrolments.filter(
+        (row) =>
+          row.courseId === item.courseId &&
+          row.academicPeriodId === item.termId &&
+          (!row.programEnrollment || row.programEnrollment.programId === programId) &&
+          (!item.yearIntake || sameIntake(row.student.intake, item.yearIntake.name)),
+      );
+
+    const programs = year.programs.map((row) => {
+      const classes = row.classes.map((item) => ({ ...item, enrolled: classRows(row.programId, item).length }));
+      const studentsOf = (items: typeof row.classes) => new Set(items.flatMap((item) => classRows(row.programId, item).map((hit) => hit.studentId))).size;
+      const intakes = row.intakes.map((intake) => {
+        const mine = row.classes.filter((item) => item.yearIntakeId === intake.id);
+        return {
+          ...intake,
+          courses: mine.length,
+          credits: mine.reduce((sum, item) => sum + item.course.credits, 0),
+          enrolledStudents: studentsOf(mine),
+          eligibleStudents: year.closedAt ? null : countIn(row.programId, intake.name),
+        };
+      });
+      // Students of the programme whose intake has not been added to this year yet.
+      const unplaced = year.closedAt
+        ? []
+        : (intakeCounts.get(row.programId) ?? [])
+            .filter((group) => !row.intakes.some((intake) => sameIntake(intake.name, group.intake)))
+            .map((group) => ({ intake: group.intake, students: group.count }));
+      const legacy = classes.some((item) => !item.yearIntakeId);
+      return {
+        ...row,
+        intakes,
+        classes,
+        unplacedStudents: unplaced,
+        enrolledStudents: studentsOf(row.classes),
+        eligibleStudents: year.closedAt ? null : legacy ? countIn(row.programId) : intakes.reduce((sum, intake) => sum + (intake.eligibleStudents ?? 0), 0),
+      };
+    });
+
+    const offered = programs.filter((row) => row.status === "OFFERED");
     const blockers = state === "PLANNING" || state === "PAUSED" ? startBlockers({ ...year, programs: offered }) : [];
-
-    const programs = year.programs.map((row) => ({
-      ...row,
-      enrolledStudents: studentsIn(row.programId),
-      eligibleStudents: year.closedAt ? null : (eligible.get(row.programId) ?? 0),
-      classes: row.classes.map((item) => ({
-        ...item,
-        enrolled: enrolments.find((group) => group.courseId === item.courseId && group.academicPeriodId === item.termId)?._count._all ?? 0,
-      })),
-    }));
-
     const nextEvent =
       state === "PLANNING" && year.autoStart
         ? { type: "AUTO_START" as const, date: year.startDate }
@@ -232,7 +300,9 @@ async function present(years: YearRecord[]) {
       readiness: {
         ready: blockers.length === 0,
         blockers,
+        programmesWithoutIntakes: offered.filter((row) => !row.intakes.length && !row.classes.length).map((row) => row.program.code),
         programmesWithoutClasses: offered.filter((row) => !row.classes.length).map((row) => row.program.code),
+        intakesWithoutCourses: offered.flatMap((row) => row.intakes.filter((intake) => !intake.courses).map((intake) => `${row.program.code} · ${intake.name}`)),
       },
       summary: {
         programmes: year.programs.length,
@@ -240,9 +310,12 @@ async function present(years: YearRecord[]) {
         suspended: year.programs.length - offered.length,
         intakeCapacity: offered.reduce((sum, row) => sum + (row.intakeCapacity ?? 0), 0),
         terms: year.terms.length,
+        intakes: offered.reduce((sum, row) => sum + row.intakes.length, 0),
         classes: year.programs.reduce((sum, row) => sum + row.classes.length, 0),
-        enrolledStudents: studentsIn(),
-        eligibleStudents: year.closedAt ? null : offered.reduce((sum, row) => sum + (eligible.get(row.programId) ?? 0), 0),
+        enrolledStudents: new Set(
+          enrolments.filter((row) => year.terms.some((term) => term.id === row.academicPeriodId)).map((row) => row.studentId),
+        ).size,
+        eligibleStudents: year.closedAt ? null : offered.reduce((sum, row) => sum + (row.eligibleStudents ?? 0), 0),
       },
     };
   });
@@ -320,15 +393,31 @@ async function assertTermNameFree(name: string, excludeId?: string) {
   if (existing) throw new AppError(409, "TERM_EXISTS", `An academic period called "${name}" already exists`);
 }
 
-/** Drops the enrolments that a class (or programme) created, when it is taken out of a running year. */
-async function dropEnrolments(classes: { courseId: string; termId: string }[], programId: string) {
+/** Drops the enrolments that a class (or programme, or intake) created, when it is taken out of a running year. */
+async function dropEnrolments(classes: { courseId: string; termId: string; yearIntake: { name: string } | null }[], programId: string) {
   let dropped = 0;
   for (const row of classes) {
-    const result = await prisma.enrollment.updateMany({
-      where: { courseId: row.courseId, academicPeriodId: row.termId, status: "ACTIVE", programEnrollment: { programId } },
-      data: { status: "DROPPED" },
-    });
+    const where: Prisma.EnrollmentWhereInput = {
+      courseId: row.courseId,
+      academicPeriodId: row.termId,
+      status: "ACTIVE",
+      programEnrollment: { programId },
+      ...(row.yearIntake ? { student: { intake: row.yearIntake.name } } : {}),
+    };
+    const affected = await prisma.enrollment.findMany({ where, select: { student: { select: { userId: true } }, course: { select: { code: true, title: true } } } });
+    const result = await prisma.enrollment.updateMany({ where, data: { status: "DROPPED" } });
     dropped += result.count;
+    if (affected.length) {
+      const course = affected[0]!.course;
+      notifyLater(
+        { users: affected.map((item) => item.student.userId) },
+        { title: "Course removed from your timetable", message: `${course.code} ${course.title} is no longer part of your programme this semester, so your enrolment in it was dropped.`, entityType: "course", entityId: row.courseId, href: "/portal/student/my-courses" },
+      );
+      notifyLater(
+        { courseLecturers: [row.courseId] },
+        { title: "Students removed from your course", message: `${affected.length} student${affected.length === 1 ? " was" : "s were"} dropped from ${course.code} after a timetable change.`, entityType: "course", entityId: row.courseId, href: "/portal/lecturer/enrolled-students" },
+      );
+    }
   }
   return dropped;
 }
@@ -355,6 +444,7 @@ const list: RequestHandler = async (_req, res) => {
 };
 
 const programmeCatalogue: RequestHandler = async (_req, res) => {
+  await linkHopCatalogue();
   const programs = await prisma.program.findMany({
     select: { ...programSelect.select, _count: { select: { academicYears: true } } },
     orderBy: { code: "asc" },
@@ -363,6 +453,7 @@ const programmeCatalogue: RequestHandler = async (_req, res) => {
 };
 
 const courseCatalogue: RequestHandler = async (_req, res) => {
+  await linkHopCatalogue();
   const courses = await prisma.course.findMany({
     select: {
       id: true,
@@ -557,17 +648,28 @@ const removeAssignment: RequestHandler = async (_req, res) => {
   sendSuccess(res, await presentOne(year.id), 200, { droppedEnrolments: dropped });
 };
 
-/** Starts a year from an earlier one: copies its programmes and, by default, their classes term by term. */
+/** Starts a year from an earlier one: copies its programmes and their intakes and, by default, each intake's courses semester by semester. */
 const copyPrograms: RequestHandler = async (req, res) => {
   const { params, body } = res.locals.validated as z.infer<typeof copySchema>;
   if (params.id === body.fromYearId) throw new AppError(400, "SAME_YEAR", "Choose a different academic year to copy from");
   const [target, source] = await Promise.all([requireYear(params.id), requireYear(body.fromYearId)]);
   assertNotClosed(target);
-  // Where each programme lives in the target year, and which courses it already teaches there.
-  const destinations = new Map(target.programs.map((row) => [row.programId, { id: row.id, courses: new Set(row.classes.map((item) => item.courseId)) }]));
+  // Where each programme lives in the target year, its intakes there, and which (intake, course) pairs it already has.
+  const classKey = (yearIntakeId: string | null, courseId: string) => `${yearIntakeId ?? "-"}:${courseId}`;
+  const destinations = new Map(
+    target.programs.map((row) => [
+      row.programId,
+      {
+        id: row.id,
+        intakes: row.intakes.map((intake) => ({ id: intake.id, name: intake.name })),
+        classes: new Set(row.classes.map((item) => classKey(item.yearIntakeId, item.courseId))),
+      },
+    ]),
+  );
   const newProgrammes = source.programs.filter((row) => !destinations.has(row.programId) && row.program.isActive);
 
   let classesCopied = 0;
+  let intakesCopied = 0;
   await prisma.$transaction(async (tx) => {
     for (const row of newProgrammes) {
       const created = await tx.academicYearProgram.create({
@@ -581,28 +683,212 @@ const copyPrograms: RequestHandler = async (req, res) => {
         },
         select: { id: true },
       });
-      destinations.set(row.programId, { id: created.id, courses: new Set() });
+      destinations.set(row.programId, { id: created.id, intakes: [], classes: new Set() });
+    }
+    // Intakes keep studying from one year to the next.
+    const intakeMap = new Map<string, string>();
+    for (const row of source.programs) {
+      const destination = destinations.get(row.programId);
+      if (!destination) continue;
+      for (const intake of row.intakes) {
+        let match = destination.intakes.find((existing) => sameIntake(existing.name, intake.name));
+        if (!match) {
+          const created = await tx.academicYearIntake.create({
+            data: { academicYearId: target.id, yearProgramId: destination.id, intakeId: intake.intakeId, name: intake.name, notes: intake.notes },
+            select: { id: true, name: true },
+          });
+          match = created;
+          destination.intakes.push(created);
+          intakesCopied += 1;
+        }
+        intakeMap.set(intake.id, match.id);
+      }
     }
     if (body.includeClasses === false || !target.terms.length) return;
-    // Term N of the old year maps to term N of the new one (or its last term).
+    // Semester N of the old year maps to semester N of the new one (or its last one).
     const sourceTerms = source.terms.map((term) => term.id);
     for (const row of source.programs) {
       const destination = destinations.get(row.programId);
       if (!destination) continue;
       for (const item of row.classes) {
-        if (destination.courses.has(item.courseId) || item.course.status !== "ACTIVE") continue;
+        const yearIntakeId = item.yearIntakeId ? (intakeMap.get(item.yearIntakeId) ?? null) : null;
+        if (item.yearIntakeId && !yearIntakeId) continue;
+        const key = classKey(yearIntakeId, item.courseId);
+        if (destination.classes.has(key) || item.course.status !== "ACTIVE") continue;
         const index = Math.max(0, sourceTerms.indexOf(item.termId));
         const termId = target.terms[Math.min(index, target.terms.length - 1)]!.id;
         await tx.academicYearClass.create({
-          data: { academicYearId: target.id, yearProgramId: destination.id, courseId: item.courseId, termId, yearOfStudy: item.yearOfStudy, notes: item.notes },
+          data: {
+            academicYearId: target.id,
+            yearProgramId: destination.id,
+            yearIntakeId,
+            courseId: item.courseId,
+            termId,
+            yearOfStudy: item.yearOfStudy,
+            notes: item.notes,
+          },
         });
-        destination.courses.add(item.courseId);
+        destination.classes.add(key);
         classesCopied += 1;
       }
     }
   });
   if (target.isActive) await syncEnrolments(target.id);
-  sendSuccess(res, { year: await presentOne(target.id), copied: newProgrammes.length, classesCopied });
+  sendSuccess(res, { year: await presentOne(target.id), copied: newProgrammes.length, intakesCopied, classesCopied });
+};
+
+// ------------------------------------------------------------------ intakes
+
+function findIntake(year: YearRecord, yearIntakeId: string) {
+  for (const assignment of year.programs) {
+    const intake = assignment.intakes.find((row) => row.id === yearIntakeId);
+    if (intake) return { assignment, intake };
+  }
+  throw new AppError(404, "INTAKE_NOT_FOUND", "This intake is not part of the academic year");
+}
+
+/**
+ * Intakes that could study this programme in the year: admissions intakes (those that admitted to it first),
+ * plus intake names found on the programme's student records that match no admissions intake.
+ */
+const intakeOptions: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof assignmentParamsSchema>;
+  const year = await requireYear(params.id);
+  const assignment = findAssignment(year, params.assignmentId);
+  const [intakes, groups] = await Promise.all([
+    prisma.intake.findMany({
+      where: { status: { not: "ARCHIVED" } },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        applicationOpensAt: true,
+        applicationClosesAt: true,
+        programs: { select: { program: { select: { referenceProgramId: true } } } },
+      },
+      orderBy: [{ applicationOpensAt: "desc" }, { createdAt: "desc" }],
+    }),
+    prisma.student.groupBy({ by: ["intake"], where: programmeStudentsWhere(assignment.program), _count: { _all: true } }),
+  ]);
+  const studentsIn = (name: string) => groups.filter((group) => sameIntake(group.intake, name)).reduce((sum, group) => sum + group._count._all, 0);
+  const added = (name: string) => assignment.intakes.some((intake) => sameIntake(intake.name, name));
+
+  const options = [
+    ...intakes.map((intake) => ({
+      key: intake.id,
+      intakeId: intake.id as string | null,
+      code: intake.code as string | null,
+      name: intake.name,
+      status: intake.status as string | null,
+      opensAt: intake.applicationOpensAt,
+      source: "ADMISSIONS" as const,
+      admitsToProgramme: intake.programs.some((row) => row.program.referenceProgramId === assignment.programId),
+      students: studentsIn(intake.name),
+      added: added(intake.name),
+    })),
+    ...groups
+      .filter((group) => group.intake && !intakes.some((intake) => sameIntake(intake.name, group.intake)))
+      .map((group) => ({
+        key: `records:${group.intake}`,
+        intakeId: null,
+        code: null,
+        name: group.intake!,
+        status: null,
+        opensAt: null,
+        source: "STUDENT_RECORDS" as const,
+        admitsToProgramme: true,
+        students: group._count._all,
+        added: added(group.intake!),
+      })),
+  ].sort((a, b) => Number(b.admitsToProgramme) - Number(a.admitsToProgramme) || b.students - a.students);
+
+  const withoutIntake = groups.filter((group) => !group.intake?.trim()).reduce((sum, group) => sum + group._count._all, 0);
+  sendSuccess(res, { options, studentsWithoutIntake: withoutIntake });
+};
+
+const addIntakes: RequestHandler = async (_req, res) => {
+  const { params, body } = res.locals.validated as z.infer<typeof addIntakesSchema>;
+  const year = await requireYear(params.id);
+  assertNotClosed(year);
+  const assignment = findAssignment(year, params.assignmentId);
+
+  const linkedIds = body.intakes.map((row) => row.intakeId);
+  const linked = await prisma.intake.findMany({ where: { id: { in: linkedIds } }, select: { id: true, name: true } });
+  if (linked.length !== new Set(linkedIds).size) throw new AppError(404, "INTAKE_NOT_FOUND", "One or more intakes were not found in Intake Management");
+
+  const rows = body.intakes.map((row) => ({
+    intakeId: row.intakeId,
+    name: linked.find((intake) => intake.id === row.intakeId)!.name.trim().replace(/\s+/g, " "),
+    notes: row.notes,
+  }));
+  const names: string[] = [];
+  for (const row of rows) {
+    if (names.some((name) => sameIntake(name, row.name))) throw new AppError(400, "DUPLICATE_INTAKE", `${row.name} is listed twice`);
+    names.push(row.name);
+  }
+  const already = rows.filter((row) => assignment.intakes.some((intake) => sameIntake(intake.name, row.name)));
+  if (already.length) {
+    throw new AppError(409, "INTAKE_EXISTS", `Already in ${assignment.program.code} for ${year.name}: ${already.map((row) => row.name).join(", ")}`);
+  }
+
+  await prisma.academicYearIntake.createMany({
+    data: rows.map((row) => ({ academicYearId: year.id, yearProgramId: assignment.id, intakeId: row.intakeId, name: row.name, notes: row.notes })),
+  });
+  sendSuccess(res, await presentOne(year.id), 201);
+};
+
+const updateIntake: RequestHandler = async (_req, res) => {
+  const { params, body } = res.locals.validated as z.infer<typeof updateIntakeSchema>;
+  const year = await requireYear(params.id);
+  assertNotClosed(year);
+  const { assignment, intake } = findIntake(year, params.yearIntakeId);
+  if (body.name && assignment.intakes.some((row) => row.id !== intake.id && sameIntake(row.name, body.name))) {
+    throw new AppError(409, "INTAKE_EXISTS", `${assignment.program.code} already has an intake called ${body.name}`);
+  }
+  await prisma.academicYearIntake.update({ where: { id: intake.id }, data: body });
+  // A new name can match other students: enrol them straight away in a running year.
+  if (body.name && year.isActive && assignment.status === "OFFERED") await syncEnrolments(year.id, assignment.id);
+  sendSuccess(res, await presentOne(year.id));
+};
+
+const removeIntake: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof yearIntakeSchema>;
+  const year = await requireYear(params.id);
+  assertNotClosed(year);
+  const { assignment, intake } = findIntake(year, params.yearIntakeId);
+  const classes = assignment.classes.filter((row) => row.yearIntakeId === intake.id);
+  const dropped = year.startedAt ? await dropEnrolments(classes, assignment.programId) : 0;
+  await prisma.academicYearIntake.delete({ where: { id: intake.id } });
+  sendSuccess(res, await presentOne(year.id), 200, { droppedEnrolments: dropped });
+};
+
+/** Gives an intake the same courses, in the same semesters, as another intake of the programme. */
+const copyIntakeCourses: RequestHandler = async (_req, res) => {
+  const { params, body } = res.locals.validated as z.infer<typeof copyIntakeSchema>;
+  if (params.yearIntakeId === body.fromIntakeId) throw new AppError(400, "SAME_INTAKE", "Choose a different intake to copy from");
+  const year = await requireYear(params.id);
+  assertNotClosed(year);
+  const { assignment, intake } = findIntake(year, params.yearIntakeId);
+  const from = findIntake(year, body.fromIntakeId);
+  if (from.assignment.id !== assignment.id) throw new AppError(400, "INTAKE_OTHER_PROGRAMME", "Copy from an intake of the same programme");
+
+  const have = new Set(assignment.classes.filter((row) => row.yearIntakeId === intake.id).map((row) => row.courseId));
+  const toCopy = assignment.classes.filter((row) => row.yearIntakeId === from.intake.id && !have.has(row.courseId) && row.course.status === "ACTIVE");
+  if (toCopy.length) {
+    await prisma.academicYearClass.createMany({
+      data: toCopy.map((row) => ({
+        academicYearId: year.id,
+        yearProgramId: assignment.id,
+        yearIntakeId: intake.id,
+        courseId: row.courseId,
+        termId: row.termId,
+        notes: row.notes,
+      })),
+    });
+  }
+  const enrolment = toCopy.length && year.isActive && assignment.status === "OFFERED" ? await syncEnrolments(year.id, assignment.id) : null;
+  sendSuccess(res, { year: await presentOne(year.id), copied: toCopy.length, enrolment });
 };
 
 // ------------------------------------------------------------------ terms
@@ -661,6 +947,9 @@ const addClasses: RequestHandler = async (_req, res) => {
   assertNotClosed(year);
   const assignment = findAssignment(year, body.yearProgramId);
   if (!year.terms.some((term) => term.id === body.termId)) throw new AppError(404, "TERM_NOT_FOUND", "This term does not belong to the academic year");
+  const yearIntakeId = body.yearIntakeId ?? null;
+  const intake = yearIntakeId ? assignment.intakes.find((row) => row.id === yearIntakeId) : null;
+  if (yearIntakeId && !intake) throw new AppError(404, "INTAKE_NOT_FOUND", `This intake is not part of ${assignment.program.code} in ${year.name}`);
 
   const ids = body.courses.map((row) => row.courseId);
   if (new Set(ids).size !== ids.length) throw new AppError(400, "DUPLICATE_COURSE", "Each course can be added once");
@@ -672,18 +961,20 @@ const addClasses: RequestHandler = async (_req, res) => {
   if (foreign.length) {
     throw new AppError(400, "COURSE_OTHER_PROGRAMME", `These courses belong to another programme: ${foreign.map((course) => course.code).join(", ")}`);
   }
-  const already = assignment.classes.filter((row) => ids.includes(row.courseId));
+  const already = assignment.classes.filter((row) => ids.includes(row.courseId) && (row.yearIntakeId ?? null) === yearIntakeId);
   if (already.length) {
-    throw new AppError(409, "CLASS_EXISTS", `Already taught to ${assignment.program.code} this year: ${already.map((row) => row.course.code).join(", ")}`);
+    const where = already.map((row) => `${row.course.code} (${row.term.semester})`).join(", ");
+    throw new AppError(409, "CLASS_EXISTS", `Already taken by ${intake?.name ?? assignment.program.code} this year: ${where}`);
   }
 
   await prisma.academicYearClass.createMany({
     data: body.courses.map((row) => ({
       academicYearId: year.id,
       yearProgramId: assignment.id,
+      yearIntakeId,
       courseId: row.courseId,
       termId: body.termId,
-      yearOfStudy: row.yearOfStudy ?? null,
+      yearOfStudy: yearIntakeId ? null : (row.yearOfStudy ?? null),
       notes: body.notes,
     })),
   });
@@ -707,7 +998,14 @@ const updateClass: RequestHandler = async (_req, res) => {
   const { assignment, item } = findClass(year, params.classId);
   if (body.termId && body.termId !== item.termId) {
     if (!year.terms.some((term) => term.id === body.termId)) throw new AppError(404, "TERM_NOT_FOUND", "This term does not belong to the academic year");
-    const enrolled = await prisma.enrollment.count({ where: { courseId: item.courseId, academicPeriodId: item.termId, programEnrollment: { programId: assignment.programId } } });
+    const enrolled = await prisma.enrollment.count({
+      where: {
+        courseId: item.courseId,
+        academicPeriodId: item.termId,
+        programEnrollment: { programId: assignment.programId },
+        ...(item.yearIntake ? { student: { intake: item.yearIntake.name } } : {}),
+      },
+    });
     if (enrolled) throw new AppError(409, "CLASS_HAS_ENROLMENTS", "Students are already enrolled in this class, so its term cannot change");
   }
   await prisma.academicYearClass.update({ where: { id: item.id }, data: body });
@@ -747,6 +1045,11 @@ academicYearRouter.delete("/:id/programmes/:assignmentId", manage, validate(assi
 academicYearRouter.post("/:id/terms", manage, validate(addTermSchema), addTerm);
 academicYearRouter.patch("/:id/terms/:termId", manage, validate(updateTermSchema), updateTerm);
 academicYearRouter.delete("/:id/terms/:termId", manage, validate(termSchema), removeTerm);
+academicYearRouter.get("/:id/programmes/:assignmentId/intake-options", manage, validate(assignmentParamsSchema), intakeOptions);
+academicYearRouter.post("/:id/programmes/:assignmentId/intakes", manage, validate(addIntakesSchema), addIntakes);
+academicYearRouter.patch("/:id/intakes/:yearIntakeId", manage, validate(updateIntakeSchema), updateIntake);
+academicYearRouter.delete("/:id/intakes/:yearIntakeId", manage, validate(yearIntakeSchema), removeIntake);
+academicYearRouter.post("/:id/intakes/:yearIntakeId/copy", manage, validate(copyIntakeSchema), copyIntakeCourses);
 academicYearRouter.post("/:id/classes", manage, validate(addClassesSchema), addClasses);
 academicYearRouter.patch("/:id/classes/:classId", manage, validate(updateClassSchema), updateClass);
 academicYearRouter.delete("/:id/classes/:classId", manage, validate(classSchema), removeClass);

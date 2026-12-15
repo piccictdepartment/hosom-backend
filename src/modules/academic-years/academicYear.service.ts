@@ -3,11 +3,30 @@ import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma, Role } from "../../generated/prisma/client.js";
 import { recordAudit } from "../audit-logs/audit.service.js";
 import { feeService } from "../payments/fee.service.js";
+import { notifyLater } from "../notifications/notification.service.js";
+
+const YEAR_PAGES: Partial<Record<Role, string>> = {
+  HEAD_OF_PROGRAMS: "/portal/head-of-programs/academic-years",
+  HEAD_OF_HOSOM: "/portal/head-of-hosom/academic-years",
+  SECRETARIAT: "/portal/secretariat/overview",
+  FINANCE: "/portal/finance/overview",
+  DIRECTOR: "/portal/director/overview",
+  ADMINISTRATION: "/portal/administration/overview",
+};
+
+/** Same message to each staff role, each linking to that role's own page. */
+function notifyStaff(roles: Role[], note: { title: string; message: string; entityId: string }, except?: string | null) {
+  for (const role of roles) {
+    notifyLater({ roles: [role], except: [except] }, { ...note, entityType: "academic-year", href: YEAR_PAGES[role] });
+  }
+}
+
+const YEAR_STAFF: Role[] = ["HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "SECRETARIAT", "FINANCE", "DIRECTOR", "ADMINISTRATION"];
 
 /**
  * Academic year lifecycle.
  *
- *   PLANNING  → the Head of Programs sets up terms, programmes and classes.
+ *   PLANNING  → the Head of Programs sets up semesters, programmes, their intakes and each intake's courses per semester.
  *   ACTIVE    → started (on the start date, or by hand): students are enrolled in the year's classes.
  *   PAUSED    → deactivated after starting; enrolments are kept.
  *   CLOSED    → the end date passed (or closed by hand): enrolments are marked completed and the year is read-only.
@@ -76,10 +95,23 @@ export function programmeStudentsWhere(program: { id: string; code: string; name
   };
 }
 
-/** A class with a year of study only takes students in that year; students with no year recorded count as year 1. */
-export function classTakesStudent(classYear: number | null, studentYear: number | null) {
-  if (classYear === null) return true;
-  return (studentYear ?? 1) === classYear;
+/** Intake names are compared the way people write them: ignoring case and extra spaces. */
+export function sameIntake(a: string | null | undefined, b: string | null | undefined) {
+  const clean = (value: string | null | undefined) => (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return Boolean(clean(a)) && clean(a) === clean(b);
+}
+
+/**
+ * Who a class is for. A class placed in an intake takes only the students of that intake.
+ * Older classes without an intake fall back to their year of study (students with no year recorded count as year 1).
+ */
+export function classTakesStudent(
+  row: { yearIntake: { name: string } | null; yearOfStudy: number | null },
+  student: { intake: string | null; yearOfStudy: number | null },
+) {
+  if (row.yearIntake) return sameIntake(row.yearIntake.name, student.intake);
+  if (row.yearOfStudy === null) return true;
+  return (student.yearOfStudy ?? 1) === row.yearOfStudy;
 }
 
 // ------------------------------------------------------------------ lifecycle
@@ -90,7 +122,7 @@ const lifecycleInclude = {
     where: { status: "OFFERED" },
     include: {
       program: { select: { id: true, code: true, name: true, isActive: true } },
-      classes: { include: { course: { select: { id: true, code: true, status: true } } } },
+      classes: { include: { course: { select: { id: true, code: true, status: true } }, yearIntake: { select: { name: true } } } },
     },
   },
 } satisfies Prisma.AcademicYearInclude;
@@ -166,16 +198,16 @@ export async function syncEnrolments(yearId: string, onlyYearProgramId?: string)
 
     const students = await prisma.student.findMany({
       where: programmeStudentsWhere(offered.program),
-      select: { id: true, yearOfStudy: true },
+      select: { id: true, userId: true, yearOfStudy: true, intake: true },
     });
 
     for (const student of students) {
-      const mine = classes.filter((row) => classTakesStudent(row.yearOfStudy, student.yearOfStudy));
+      const mine = classes.filter((row) => classTakesStudent(row, student));
       if (!mine.length) continue;
       const byTerm = new Map<string, string[]>();
       for (const row of mine) byTerm.set(row.termId, [...(byTerm.get(row.termId) ?? []), row.courseId]);
 
-      created += await prisma.$transaction(async (tx) => {
+      const added = await prisma.$transaction(async (tx) => {
         let count = 0;
         for (const [termId, courseIds] of byTerm) {
           const programEnrollment = await tx.programEnrollment.upsert({
@@ -197,6 +229,19 @@ export async function syncEnrolments(yearId: string, onlyYearProgramId?: string)
         }
         return count;
       });
+      created += added;
+      if (added > 0) {
+        notifyLater(
+          { users: [student.userId] },
+          {
+            title: "New courses added",
+            message: `You were enrolled in ${added} course${added === 1 ? "" : "s"} for ${year.name}: ${mine.map((row) => row.course.code).join(", ")}.`,
+            entityType: "academic-year",
+            entityId: year.id,
+            href: "/portal/student/my-courses",
+          },
+        );
+      }
       reached.add(student.id);
     }
   }
@@ -214,7 +259,7 @@ export function startBlockers(
   if (startOfToday(now) > year.endDate) blockers.push("The end date has already passed");
   if (!year.terms.length) blockers.push("Add at least one term");
   if (!year.programs.length) blockers.push("Offer at least one programme");
-  else if (!year.programs.some((row) => row.classes.length)) blockers.push("Add classes to at least one offered programme");
+  else if (!year.programs.some((row) => row.classes.length)) blockers.push("Add courses to a semester for at least one offered programme");
   return blockers;
 }
 
@@ -231,6 +276,16 @@ export async function startYear(yearId: string, actor: Actor | null, now = new D
   await prisma.academicYear.update({ where: { id: year.id }, data: { isActive: true, startedAt: year.startedAt ?? now } });
   await refreshCurrentTerm(year.id, now);
   const result = await syncEnrolments(year.id);
+  notifyStaff(YEAR_STAFF, {
+    title: resumed ? "Academic year resumed" : "Academic year started",
+    message: `${year.name} is now running. ${result.enrolmentsCreated} course enrolment${result.enrolmentsCreated === 1 ? "" : "s"} created for ${result.students} student${result.students === 1 ? "" : "s"}.`,
+    entityId: year.id,
+  }, actor?.id);
+  const yearCourses = [...new Set(year.programs.flatMap((row) => row.classes.map((item) => item.courseId)))];
+  notifyLater(
+    { courseLecturers: yearCourses, except: [actor?.id] },
+    { title: resumed ? "Academic year resumed" : "Academic year started", message: `${year.name} has ${resumed ? "resumed" : "started"}. Your classes and enrolled students are ready.`, entityType: "academic-year", entityId: year.id, href: "/portal/lecturer/my-courses" },
+  );
   await audit(
     actor,
     resumed ? "academic-year.resume" : "academic-year.start",
@@ -247,6 +302,7 @@ export async function pauseYear(yearId: string, actor: Actor) {
   if (!year.isActive) throw new AppError(409, "ACADEMIC_YEAR_NOT_ACTIVE", `${year.name} is not active`);
   await prisma.academicYear.update({ where: { id: year.id }, data: { isActive: false } });
   await audit(actor, "academic-year.pause", year.id, `Deactivated ${year.name}`);
+  notifyStaff(["HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "SECRETARIAT"], { title: "Academic year paused", message: `${year.name} was deactivated. Enrolments are unchanged.`, entityId: year.id }, actor.id);
 }
 
 /** Ends the year: completes its active enrolments and makes it read-only. */
@@ -260,12 +316,21 @@ export async function closeYear(yearId: string, actor: Actor | null, now = new D
   if (!year.startedAt) throw new AppError(409, "ACADEMIC_YEAR_NOT_STARTED", `${year.name} never started, so there is nothing to close. Delete it instead.`);
 
   const termIds = year.terms.map((term) => term.id);
+  const finishing = await prisma.enrollment.findMany({
+    where: { academicPeriodId: { in: termIds }, status: "ACTIVE" },
+    select: { student: { select: { userId: true } } },
+  });
   const [completed] = await prisma.$transaction([
     prisma.enrollment.updateMany({ where: { academicPeriodId: { in: termIds }, status: "ACTIVE" }, data: { status: "COMPLETED", completedAt: now } }),
     prisma.academicPeriod.updateMany({ where: { id: { in: termIds } }, data: { isCurrent: false } }),
     prisma.academicYear.update({ where: { id: year.id }, data: { isActive: false, closedAt: now } }),
   ]);
   await audit(actor, "academic-year.close", year.id, `Closed ${year.name}: ${completed.count} enrolments completed`);
+  notifyStaff(YEAR_STAFF, { title: "Academic year closed", message: `${year.name} is closed. ${completed.count} course enrolment${completed.count === 1 ? " was" : "s were"} marked complete.`, entityId: year.id }, actor?.id);
+  notifyLater(
+    { users: finishing.map((row) => row.student.userId) },
+    { title: "Academic year completed", message: `${year.name} has ended and your courses for it are complete. Results will appear once published.`, entityType: "academic-year", entityId: year.id, href: "/portal/student/academic-years" },
+  );
   return { enrolmentsCompleted: completed.count };
 }
 

@@ -1,3 +1,4 @@
+import { notifyLater } from "../notifications/notification.service.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
@@ -149,6 +150,7 @@ export const studentService = {
       password: rawPassword,
       studentNumber: created.student.studentNumber,
     });
+    notifyLater({ users: [created.user.id] }, { title: "Welcome to HOSOM", message: `Your student account (${created.student.studentNumber ?? "number pending"}) is ready. Please change your temporary password from My Profile.`, entityType: "student", entityId: created.student.id, href: "/portal/student/overview" });
 
     return created;
   },
@@ -249,7 +251,16 @@ export const studentService = {
   async updateStatus(id: string, status: StudentStatus) {
     const existing = await studentRepository.findById(id);
     if (!existing) throw new AppError(404, "STUDENT_NOT_FOUND", "Student record not found");
-    return studentRepository.updateStudentAndUser(id, { status });
+    const updated = await studentRepository.updateStudentAndUser(id, { status });
+    if (status !== existing.status) {
+      const label: Record<StudentStatus, string> = { ACTIVE: "active", INACTIVE: "inactive", SUSPENDED: "suspended", GRADUATED: "graduated", WITHDRAWN: "withdrawn", PENDING: "pending" };
+      notifyLater(
+        { users: [existing.userId] },
+        { title: status === "GRADUATED" ? "Congratulations, you have graduated" : "Student status updated", message: `Your student status is now ${label[status]}.${status === "SUSPENDED" ? " Contact the Secretariat for details." : ""}`, entityType: "student", entityId: id, href: "/portal/student/overview" },
+      );
+      notifyLater({ roles: ["FINANCE"] }, { title: "Student status changed", message: `${existing.user.firstName} ${existing.user.surname} (${existing.studentNumber ?? "no number"}) is now ${label[status]}.`, entityType: "student", entityId: id, href: "/portal/finance/fee-accounts" });
+    }
+    return updated;
   },
 
   async delete(id: string) {

@@ -130,3 +130,31 @@ export const createFeePaymentSchema = z.object({
     notes: z.string().trim().max(500).optional().nullable(),
   }).strict(),
 });
+
+/** Ways a student can pay and then upload proof. Cash is recorded by Finance at the office. */
+export const STUDENT_PAYMENT_METHODS = ["BANK_TRANSFER", "AIRTEL_MONEY", "TNM_MPAMBA"] as const;
+
+export const submitStudentPaymentSchema = z.object({
+  params: z.object({ id: z.uuid() }),
+  body: z.object({
+    amount: z.coerce.number().positive().finite().max(100_000_000),
+    method: z.enum(STUDENT_PAYMENT_METHODS),
+    reference: z.string().trim().min(3, "Enter the transaction reference").max(100),
+    paidAt: z.coerce.date().optional(),
+    notes: z.string().trim().max(500).optional().nullable(),
+  }).strict(),
+});
+
+export const approveFeePaymentSchema = z.object({
+  params: z.object({ paymentId: z.uuid() }),
+  body: z.object({
+    note: z.string().trim().max(500).optional().nullable(),
+  }).strict(),
+});
+
+export const rejectFeePaymentSchema = z.object({
+  params: z.object({ paymentId: z.uuid() }),
+  body: z.object({
+    reason: z.string().trim().min(3, "Give a reason so the student knows what to fix").max(500),
+  }).strict(),
+});

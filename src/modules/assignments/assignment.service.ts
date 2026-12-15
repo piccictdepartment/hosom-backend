@@ -23,6 +23,25 @@ import type {
   UpdateAssignmentInput,
 } from "./assignment.types.js";
 import { storageService } from "../../integrations/storage/storage.service.js";
+import { notifyLater } from "../notifications/notification.service.js";
+
+function courseLabel(course: { code: string; title: string } | null | undefined) {
+  return course ? `${course.code} ${course.title}` : "your course";
+}
+
+/** Tells enrolled students a new assignment is open. */
+function announceAssignment(row: { id: string; title: string; courseId: string; deadline: Date; course?: { code: string; title: string } | null }, actorId: string) {
+  notifyLater(
+    { courseStudents: [row.courseId], except: [actorId] },
+    {
+      title: "New assignment",
+      message: `"${row.title}" has been posted in ${courseLabel(row.course)}. Due ${row.deadline.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.`,
+      entityType: "assignment",
+      entityId: row.id,
+      href: "/portal/student/learning-space",
+    },
+  );
+}
 
 const LOCKED_SUBMISSION_STATUSES: readonly SubmissionStatus[] = [
   "MARKED",
@@ -54,7 +73,7 @@ export const assignmentService = {
     await assertCourseTeachingAccess(userId, role, input.courseId);
 
     const status = input.status ?? "DRAFT";
-    return assignmentRepository.create({
+    const created = await assignmentRepository.create({
       courseId: input.courseId,
       createdById: userId,
       title: input.title,
@@ -68,6 +87,8 @@ export const assignmentService = {
       status,
       publishedAt: status === "PUBLISHED" ? new Date() : null,
     });
+    if (status === "PUBLISHED") announceAssignment(created, userId);
+    return created;
   },
 
   async list(userId: string, role: Role, query: ListAssignmentsQuery) {
@@ -169,6 +190,20 @@ export const assignmentService = {
     if (input.attachmentUrl !== undefined && existing.attachmentUrl && existing.attachmentUrl !== input.attachmentUrl) {
       await storageService.discard(existing.attachmentUrl);
     }
+    if (nextStatus === "PUBLISHED" && existing.status !== "PUBLISHED") {
+      announceAssignment(updated, userId);
+    } else if (nextStatus === "PUBLISHED" && input.deadline !== undefined && new Date(input.deadline).getTime() !== existing.deadline.getTime()) {
+      notifyLater(
+        { courseStudents: [existing.courseId], except: [userId] },
+        {
+          title: "Assignment deadline changed",
+          message: `"${updated.title}" in ${courseLabel(updated.course)} is now due ${updated.deadline.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.`,
+          entityType: "assignment",
+          entityId: id,
+          href: "/portal/student/learning-space",
+        },
+      );
+    }
     return updated;
   },
 
@@ -179,10 +214,18 @@ export const assignmentService = {
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId);
 
-    return assignmentRepository.update(id, {
+    const updated = await assignmentRepository.update(id, {
       status,
       publishedAt: status === "PUBLISHED" ? existing.publishedAt ?? new Date() : existing.publishedAt,
     });
+    if (status === "PUBLISHED" && existing.status !== "PUBLISHED") announceAssignment(updated, userId);
+    if (status === "CLOSED" && existing.status === "PUBLISHED") {
+      notifyLater(
+        { courseStudents: [existing.courseId], except: [userId] },
+        { title: "Assignment closed", message: `"${updated.title}" in ${courseLabel(updated.course)} is no longer accepting submissions.`, entityType: "assignment", entityId: id, href: "/portal/student/learning-space" },
+      );
+    }
+    return updated;
   },
 
   async delete(userId: string, role: Role, id: string) {
@@ -271,6 +314,30 @@ export const assignmentService = {
     // A resubmitted file replaces the old one.
     if (existing?.attachmentUrl && existing.attachmentUrl !== (input.attachmentUrl ?? null)) {
       await storageService.discard(existing.attachmentUrl);
+    }
+    if (nextStatus === "SUBMITTED") {
+      const name = `${submission.student.user.firstName} ${submission.student.user.surname}`;
+      const resubmitted = existing && existing.status !== "DRAFT";
+      notifyLater(
+        { courseLecturers: [assignment.courseId], users: [assignment.createdById], except: [userId] },
+        {
+          title: resubmitted ? "Assignment resubmitted" : "New assignment submission",
+          message: `${name} ${resubmitted ? "updated their submission for" : "submitted"} "${assignment.title}" (${courseLabel(assignment.course)})${isPastDeadline ? " after the deadline" : ""}.`,
+          entityType: "assignment-submission",
+          entityId: submission.id,
+          href: "/portal/lecturer/submissions",
+        },
+      );
+      notifyLater(
+        { users: [userId] },
+        {
+          title: "Submission received",
+          message: `Your work for "${assignment.title}" was received${isPastDeadline ? " (late)" : ""}. You'll be notified when it's marked.`,
+          entityType: "assignment-submission",
+          entityId: submission.id,
+          href: "/portal/student/learning-space",
+        },
+      );
     }
     return sanitizeSubmissionForStudent(submission);
   },
@@ -363,13 +430,31 @@ export const assignmentService = {
       );
     }
 
-    return assignmentRepository.updateSubmission(submissionId, {
+    const graded = await assignmentRepository.updateSubmission(submissionId, {
       mark: input.mark,
       feedback: input.feedback ?? null,
       status: input.status ?? "MARKED",
       gradedById: userId,
       gradedAt: new Date(),
     });
+    const wasMarked = submission.mark !== null;
+    notifyLater(
+      { users: [submission.student.user.id] },
+      {
+        title: wasMarked ? "Assignment re-marked" : "Assignment marked",
+        message: `Your lecturer has ${wasMarked ? "updated the mark for" : "marked"} "${submission.assignment.title}": ${input.mark}/${submission.assignment.totalMarks}. Open it to see their comments.`,
+        entityType: "assignment-submission",
+        entityId: submissionId,
+        href: "/portal/student/learning-space",
+      },
+    );
+    if (graded.status === "READY_FOR_REVIEW" || graded.status === "SUBMITTED_FOR_REVIEW") {
+      notifyLater(
+        { roles: ["HEAD_OF_PROGRAMS"], except: [userId] },
+        { title: "Marks ready for review", message: `Marks for "${submission.assignment.title}" (${courseLabel(submission.assignment.course)}) are waiting for your approval.`, entityType: "assignment-submission", entityId: submissionId, href: "/portal/head-of-programs/results-approval" },
+      );
+    }
+    return graded;
   },
 
   async updateSubmissionStatus(
@@ -395,6 +480,33 @@ export const assignmentService = {
       await assertCourseTeachingAccess(userId, role, submission.assignment.courseId);
     }
 
-    return assignmentRepository.updateSubmission(submissionId, { status });
+    const updated = await assignmentRepository.updateSubmission(submissionId, { status });
+    if (status !== submission.status) notifySubmissionStatus(submission, status, userId);
+    return updated;
   },
 };
+
+/** Moves marks through review: lecturer → Head of Programs → Secretariat → student. */
+function notifySubmissionStatus(
+  submission: {
+    id: string;
+    assignment: { title: string; courseId: string; course: { code: string; title: string } | null };
+    student: { user: { id: string; firstName: string; surname: string } };
+  },
+  status: SubmissionStatus,
+  actorId: string,
+) {
+  const what = `"${submission.assignment.title}" (${courseLabel(submission.assignment.course)})`;
+  const student = `${submission.student.user.firstName} ${submission.student.user.surname}`;
+  const base = { entityType: "assignment-submission", entityId: submission.id };
+  if (status === "READY_FOR_REVIEW" || status === "SUBMITTED_FOR_REVIEW") {
+    notifyLater({ roles: ["HEAD_OF_PROGRAMS"], except: [actorId] }, { ...base, title: "Marks submitted for review", message: `Marks for ${student} on ${what} are waiting for your approval.`, href: "/portal/head-of-programs/results-approval" });
+  } else if (status === "CHANGES_REQUESTED") {
+    notifyLater({ courseLecturers: [submission.assignment.courseId], except: [actorId] }, { ...base, title: "Changes requested on marks", message: `Head of Programs asked for changes to ${student}'s marks on ${what}.`, href: "/portal/lecturer/marks" });
+  } else if (status === "APPROVED") {
+    notifyLater({ courseLecturers: [submission.assignment.courseId], except: [actorId] }, { ...base, title: "Marks approved", message: `${student}'s marks on ${what} were approved.`, href: "/portal/lecturer/marks" });
+    notifyLater({ roles: ["SECRETARIAT"], except: [actorId] }, { ...base, title: "Results ready to publish", message: `Approved marks for ${what} are ready to publish to students.`, href: "/portal/secretariat/results-publication" });
+  } else if (status === "PUBLISHED") {
+    notifyLater({ users: [submission.student.user.id] }, { ...base, title: "Result published", message: `Your final result for ${what} has been published.`, href: "/portal/student/results" });
+  }
+}

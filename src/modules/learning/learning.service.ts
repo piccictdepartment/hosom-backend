@@ -25,8 +25,15 @@ const COUNTS_AS_SUBMITTED: SubmissionStatus[] = [
 ];
 
 /** Hide marks and feedback until results are published. */
-function studentSafeSubmission<T extends { status: SubmissionStatus; mark: number | null; feedback: string | null }>(row: T) {
-  return row.status === "PUBLISHED" ? row : { ...row, mark: null, feedback: null };
+/** Once the lecturer has marked a submission, the student sees the mark and comments: provisional until results are published. */
+const MARKED_FOR_STUDENT: SubmissionStatus[] = ["MARKED", "READY_FOR_REVIEW", "SUBMITTED_FOR_REVIEW", "APPROVED", "PUBLISHED"];
+
+function studentSafeSubmission<
+  T extends { status: SubmissionStatus; mark: number | null; feedback: string | null; gradedAt?: Date | null; gradedBy?: unknown },
+>(row: T) {
+  if (row.mark !== null && MARKED_FOR_STUDENT.includes(row.status)) return { ...row, resultFinal: row.status === "PUBLISHED" };
+  // Not marked yet, or sent back for re-marking: keep the mark and comments hidden.
+  return { ...row, mark: null, feedback: null, gradedAt: null, gradedBy: null, resultFinal: false };
 }
 
 export const learningService = {
@@ -187,6 +194,8 @@ export const learningService = {
               status: true,
               mark: true,
               feedback: true,
+              gradedAt: true,
+              gradedBy: { select: { firstName: true, surname: true } },
               submittedAt: true,
               isLate: true,
               answerText: true,

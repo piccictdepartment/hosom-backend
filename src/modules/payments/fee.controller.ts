@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { feeService } from "./fee.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 export const feeController = {
   async listAcademicPeriods(_req: Request, res: Response) {
@@ -83,6 +84,32 @@ export const feeController = {
     );
 
     return sendSuccess(res, result, 201);
+  },
+
+  /** Student uploads proof of a bank / mobile-money payment (multipart: file + fields). */
+  async submitStudentPayment(req: Request, res: Response) {
+    if (!req.file) {
+      throw new AppError(400, "PROOF_REQUIRED", "Attach your proof of payment (a photo, screenshot or PDF).");
+    }
+    const { params, body } = res.locals.validated;
+    const stored = await storageService.saveFile(req.file, "fee-proofs");
+    const payment = await feeService
+      .submitStudentPayment(req.user!.id, params.id, body, stored)
+      .catch(async (error: unknown) => {
+        await storageService.discard(stored.storageKey);
+        throw error;
+      });
+    return sendSuccess(res, payment, 201);
+  },
+
+  async approveStudentPayment(req: Request, res: Response) {
+    const { params, body } = res.locals.validated;
+    return sendSuccess(res, await feeService.approveStudentPayment(params.paymentId, req.user!.id, body));
+  },
+
+  async rejectStudentPayment(req: Request, res: Response) {
+    const { params, body } = res.locals.validated;
+    return sendSuccess(res, await feeService.rejectStudentPayment(params.paymentId, req.user!.id, body));
   },
 
   async remove(_req: Request, res: Response) {

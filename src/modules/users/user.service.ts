@@ -1,4 +1,5 @@
 
+import { notifyLater } from "../notifications/notification.service.js";
 import { randomBytes } from "node:crypto";
 import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../config/database.js";
@@ -257,6 +258,7 @@ export const userService = {
         role: user.role,
         password: passwordToHash,
       });
+      notifyLater({ users: [user.id] }, { title: "Welcome to HOSOM", message: "Your account is ready. Please change your temporary password from My Profile.", entityType: "user", entityId: user.id });
 
       return user;
     } catch (error) {
@@ -317,7 +319,14 @@ export const userService = {
     }
 
     try {
-      return await userRepository.update(id, input);
+      const updated = await userRepository.update(id, input);
+      if (input.role && input.role !== existing.role) {
+        notifyLater({ users: [id] }, { title: "Your role changed", message: `Your account role was changed to ${input.role.replaceAll("_", " ").toLowerCase()}. Sign out and back in to see your new workspace.`, entityType: "user", entityId: id });
+      }
+      if (input.isActive === true && existing.isActive === false) {
+        notifyLater({ users: [id] }, { title: "Account reactivated", message: "Your account has been reactivated.", entityType: "user", entityId: id });
+      }
+      return updated;
     } catch (error) {
       if (
         typeof error === "object" &&

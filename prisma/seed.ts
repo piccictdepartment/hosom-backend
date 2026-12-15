@@ -76,6 +76,14 @@ async function main() {
       role: "FINANCE" as const,
     },
     {
+      firstName: "Chikondi",
+      middleName: null,
+      surname: "Nyirenda",
+      email: "finance2@hosom.edu",
+      phone: "+265999100111",
+      role: "FINANCE" as const,
+    },
+    {
       firstName: "Mary",
       middleName: null,
       surname: "Tembo",

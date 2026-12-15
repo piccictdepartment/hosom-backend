@@ -17,6 +17,36 @@ import type {
   UpdateMaterialInput,
 } from "./material.types.js";
 import { storageService } from "../../integrations/storage/storage.service.js";
+import { notifyLater } from "../notifications/notification.service.js";
+
+const MATERIAL_KIND: Partial<Record<MaterialType, string>> = {
+  LESSON: "lesson",
+  COURSE_OUTLINE: "course outline",
+  LECTURE_NOTES: "lecture notes",
+  PDF_DOCUMENT: "document",
+  PRESENTATION: "presentation",
+  VIDEO_LECTURE: "video lecture",
+  RECORDED_CLASS: "recorded class",
+  AUDIO_RESOURCE: "audio resource",
+  READING_MATERIAL: "reading",
+  BOOK: "book",
+  ONLINE_RESOURCE: "online resource",
+};
+
+/** Tells enrolled students new learning material is available (once, when it is first published). */
+async function announceMaterial(material: { id: string; title: string; type: MaterialType; courseId: string }, actorId: string) {
+  const course = await prisma.course.findUnique({ where: { id: material.courseId }, select: { code: true, title: true } });
+  notifyLater(
+    { courseStudents: [material.courseId], except: [actorId] },
+    {
+      title: material.type === "RECORDED_CLASS" ? "Class recording available" : "New learning material",
+      message: `New ${MATERIAL_KIND[material.type] ?? "material"} "${material.title}" was added to ${course ? `${course.code} ${course.title}` : "your course"}.`,
+      entityType: "material",
+      entityId: material.id,
+      href: "/portal/student/learning-space",
+    },
+  );
+}
 
 function assertPublishable(material: {
   type: MaterialType;
@@ -77,7 +107,7 @@ export const materialService = {
         ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         : null;
 
-    return materialRepository.create({
+    const created = await materialRepository.create({
       courseId: input.courseId,
       unitId: input.unitId ?? null,
       createdById: userId,
@@ -97,6 +127,8 @@ export const materialService = {
       publishedAt: status === "PUBLISHED" ? new Date() : null,
       expiresAt,
     });
+    if (status === "PUBLISHED") void announceMaterial(created, userId);
+    return created;
   },
 
   async list(userId: string, role: Role, query: ListMaterialsQuery) {
@@ -218,13 +250,15 @@ export const materialService = {
     const publishedAt =
       nextStatus === "PUBLISHED" && !existing.publishedAt ? new Date() : existing.publishedAt;
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       ...input,
       ...(input.expiresAt !== undefined
         ? { expiresAt: input.expiresAt ? new Date(input.expiresAt) : null }
         : {}),
       publishedAt,
     });
+    if (nextStatus === "PUBLISHED" && !existing.publishedAt) void announceMaterial(updated, userId);
+    return updated;
   },
 
   async updateMetadata(
@@ -306,11 +340,13 @@ export const materialService = {
         ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         : existing.expiresAt;
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       status,
       publishedAt: status === "PUBLISHED" ? existing.publishedAt ?? new Date() : existing.publishedAt,
       expiresAt,
     });
+    if (status === "PUBLISHED" && !existing.publishedAt) void announceMaterial(updated, userId);
+    return updated;
   },
 
   async delete(userId: string, role: Role, id: string) {

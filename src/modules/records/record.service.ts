@@ -1,3 +1,4 @@
+import { notifyLater } from "../notifications/notification.service.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type {
@@ -259,7 +260,7 @@ export async function sendRecord(
 ) {
   const existing = await prisma.record.findUnique({
     where: { id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, title: true, createdById: true },
   });
 
   if (!existing) {
@@ -290,6 +291,9 @@ export async function sendRecord(
       },
     },
     include: recordInclude,
+  }).then((row) => {
+    notifyLater({ roles: ["HEAD_OF_HOSOM"], except: [actorId] }, { title: "Record awaiting your review", message: `"${existing.title}" was sent to you for review.${note?.trim() ? ` Note: ${note.trim()}` : ""}`, entityType: "record", entityId: id, href: "/portal/head-of-hosom/approvals" });
+    return row;
   });
 }
 
@@ -302,7 +306,7 @@ export async function reviewByHeadOfHosom(
 ) {
   const existing = await prisma.record.findUnique({
     where: { id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, title: true, createdById: true },
   });
 
   if (!existing) {
@@ -338,6 +342,15 @@ export async function reviewByHeadOfHosom(
       },
     },
     include: recordInclude,
+  }).then((row) => {
+    const comment = note?.trim() ? ` Note: ${note.trim()}` : "";
+    if (toStatus === "PENDING_DIRECTOR") {
+      notifyLater({ roles: ["DIRECTOR"], except: [actorId] }, { title: "Record awaiting approval", message: `Head of HOSOM forwarded "${existing.title}" for your approval.${comment}`, entityType: "record", entityId: id, href: "/portal/director/approvals" });
+      notifyLater({ users: [existing.createdById], except: [actorId] }, { title: "Record forwarded", message: `"${existing.title}" was forwarded to the Director / Chancellor.`, entityType: "record", entityId: id, href: "/portal/administration/records" });
+    } else {
+      notifyLater({ users: [existing.createdById], roles: ["ADMINISTRATION"], except: [actorId] }, { title: "Record returned", message: `Head of HOSOM returned "${existing.title}" for changes.${comment}`, entityType: "record", entityId: id, href: "/portal/administration/records" });
+    }
+    return row;
   });
 }
 
@@ -350,7 +363,7 @@ export async function reviewByDirector(
 ) {
   const existing = await prisma.record.findUnique({
     where: { id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, title: true, createdById: true },
   });
 
   if (!existing) {
@@ -378,6 +391,15 @@ export async function reviewByDirector(
   };
 
   const { toStatus, logAction } = transitionMap[action];
+
+  const comment = note?.trim() ? ` Note: ${note.trim()}` : "";
+  if (toStatus === "PENDING_HEAD_OF_HOSOM") {
+    notifyLater({ roles: ["HEAD_OF_HOSOM"], except: [actorId] }, { title: "Record returned by Director", message: `The Director / Chancellor returned "${existing.title}" to you.${comment}`, entityType: "record", entityId: id, href: "/portal/head-of-hosom/approvals" });
+  } else {
+    const verb = toStatus === "APPROVED" ? "approved" : "rejected";
+    notifyLater({ users: [existing.createdById], roles: ["ADMINISTRATION"], except: [actorId] }, { title: `Record ${verb}`, message: `The Director / Chancellor ${verb} "${existing.title}".${comment}`, entityType: "record", entityId: id, href: "/portal/administration/records" });
+    notifyLater({ roles: ["HEAD_OF_HOSOM"], except: [actorId] }, { title: `Record ${verb}`, message: `The Director / Chancellor ${verb} "${existing.title}".${comment}`, entityType: "record", entityId: id, href: "/portal/head-of-hosom/approvals" });
+  }
 
   return prisma.record.update({
     where: { id },

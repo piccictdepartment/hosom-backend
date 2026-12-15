@@ -62,6 +62,8 @@ model User {
   financeReports              FinanceReport[]             @relation("FinanceReportGenerator")
 
   recordedFeePayments FeePayment[] @relation("FeePaymentRecorder")
+
+  reviewedFeePayments FeePayment[] @relation("FeePaymentReviewer")
   issuedFeeReceipts   FeeReceipt[] @relation("FeeReceiptIssuer")
 
   hostedLiveClasses       LiveClass[]           @relation("LiveClassHost")
@@ -75,6 +77,10 @@ model User {
   composedMail         MailMessage[]         @relation("MailAuthor")
   receivedMail         MailRecipient[]       @relation("MailRecipientUser")
   createdAcademicYears AcademicYear[]        @relation("AcademicYearCreator")
+  timetableTeaching    TimetableSlot[]       @relation("TimetableLecturer")
+  timetableCreated     TimetableSlot[]       @relation("TimetableCreator")
+  questionBankItems    QuestionBankItem[]    @relation("QuestionBankAuthor")
+  gradingSchemes       GradingScheme[]       @relation("GradingSchemeEditor")
   assignedYearPrograms AcademicYearProgram[] @relation("AcademicYearProgramAssigner")
   createdAssessments   Assessment[]          @relation("AssessmentCreator")
   reviewedAssessments  Assessment[]          @relation("AssessmentReviewer")
@@ -209,6 +215,8 @@ model Course {
   liveClasses      LiveClass[]
   yearClasses      AcademicYearClass[]
   assessments      Assessment[]
+  questionBank     QuestionBankItem[]
+  gradingScheme    GradingScheme?
 
   @@index([programId, status], map: "courses_program_status_idx")
   @@index([academicPeriodId], map: "courses_academic_period_id_fkey")
@@ -449,17 +457,28 @@ model FeePayment {
   paidAt              DateTime         @default(now()) @map("paid_at")
   recordedById        String           @map("recorded_by_id")
   notes               String?          @db.VarChar(500)
+  /// True when the student submitted this payment with a proof of payment for Finance to verify.
+  submittedByStudent  Boolean          @default(false) @map("submitted_by_student")
+  proofName           String?          @map("proof_name") @db.VarChar(255)
+  proofUrl            String?          @map("proof_url") @db.VarChar(500)
+  proofMimeType       String?          @map("proof_mime_type") @db.VarChar(120)
+  proofSize           Int?             @map("proof_size")
+  reviewedById        String?          @map("reviewed_by_id")
+  reviewedAt          DateTime?        @map("reviewed_at")
+  reviewNote          String?          @map("review_note") @db.VarChar(500)
   createdAt           DateTime         @default(now()) @map("created_at")
   updatedAt           DateTime         @updatedAt @map("updated_at")
 
   studentFeeAccount StudentFeeAccount @relation(fields: [studentFeeAccountId], references: [id], onDelete: Cascade)
   recordedBy        User              @relation("FeePaymentRecorder", fields: [recordedById], references: [id])
+  reviewedBy        User?             @relation("FeePaymentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
   receipt           FeeReceipt?
 
   @@index([studentFeeAccountId])
   @@index([recordedById])
   @@index([status])
   @@index([paidAt])
+  @@index([reviewedById])
   @@map("fee_payments")
 }
 
@@ -552,9 +571,10 @@ model Intake {
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
 
-  createdBy User                      @relation("IntakeCreator", fields: [createdById], references: [id])
-  programs  IntakeProgram[]
-  batches   AdmissionSelectionBatch[]
+  createdBy   User                      @relation("IntakeCreator", fields: [createdById], references: [id])
+  programs    IntakeProgram[]
+  batches     AdmissionSelectionBatch[]
+  yearIntakes AcademicYearIntake[]
 
   @@index([status, applicationOpensAt, applicationClosesAt])
   @@map("intakes")
@@ -886,6 +906,7 @@ enum FeePaymentStatus {
   PENDING
   CONFIRMED
   REVERSED
+  REJECTED
 }
 
 enum IntakeStatus {
@@ -1449,6 +1470,8 @@ model AcademicYear {
   closedAt    DateTime?             @map("closed_at")
   terms       AcademicPeriod[]
   classes     AcademicYearClass[]
+  intakes     AcademicYearIntake[]
+  timetable   TimetableSlot[]
 
   @@index([isActive, startDate])
   @@map("academic_years")
@@ -1473,31 +1496,60 @@ model AcademicYearProgram {
   program        Program                   @relation(fields: [programId], references: [id], onDelete: Restrict)
   assignedBy     User?                     @relation("AcademicYearProgramAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
   classes        AcademicYearClass[]
+  intakes        AcademicYearIntake[]
 
   @@unique([academicYearId, programId])
   @@index([programId])
   @@map("academic_year_programs")
 }
 
-/// A course taught to one programme in one term of an academic year.
+/// A cohort of a programme (e.g. "January 2026 Intake") studying in an academic year.
+/// Its students are the programme's students whose intake matches `name`.
+model AcademicYearIntake {
+  id             String              @id @default(uuid())
+  academicYearId String              @map("academic_year_id")
+  yearProgramId  String              @map("year_program_id")
+  /// The admissions intake this cohort came from, when there is one.
+  intakeId       String?             @map("intake_id") @db.VarChar(36)
+  name           String              @db.VarChar(120)
+  notes          String?             @db.Text
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+  academicYear   AcademicYear        @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  yearProgram    AcademicYearProgram @relation(fields: [yearProgramId], references: [id], onDelete: Cascade)
+  intake         Intake?             @relation(fields: [intakeId], references: [id], onDelete: SetNull)
+  classes        AcademicYearClass[]
+
+  @@unique([yearProgramId, name])
+  @@index([academicYearId])
+  @@index([intakeId])
+  @@map("academic_year_intakes")
+}
+
+/// A course taught to one intake of a programme in one semester (term) of an academic year.
 model AcademicYearClass {
   id             String              @id @default(uuid())
   academicYearId String              @map("academic_year_id")
   yearProgramId  String              @map("year_program_id")
+  /// The intake taking this course; empty (older classes) means every student of the programme.
+  yearIntakeId   String?             @map("year_intake_id")
   courseId       String              @map("course_id")
   termId         String              @map("term_id")
-  /// Only students in this year of study are enrolled; empty means every year of study.
+  /// Older classes only: limits the class to one year of study. Intakes replace this.
   yearOfStudy    Int?                @map("year_of_study")
   notes          String?             @db.Text
   createdAt      DateTime            @default(now()) @map("created_at")
   updatedAt      DateTime            @updatedAt @map("updated_at")
   academicYear   AcademicYear        @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
   yearProgram    AcademicYearProgram @relation(fields: [yearProgramId], references: [id], onDelete: Cascade)
+  yearIntake     AcademicYearIntake? @relation(fields: [yearIntakeId], references: [id], onDelete: Cascade)
   course         Course              @relation(fields: [courseId], references: [id], onDelete: Restrict)
   term           AcademicPeriod      @relation(fields: [termId], references: [id], onDelete: Restrict)
+  timetable      TimetableSlot[]
 
-  @@unique([yearProgramId, courseId])
+  @@unique([yearProgramId, yearIntakeId, courseId])
   @@index([academicYearId])
+  @@index([yearIntakeId])
   @@index([courseId])
   @@index([termId])
   @@map("academic_year_classes")
@@ -1533,6 +1585,18 @@ enum AttemptStatus {
   SUBMITTED
 }
 
+/// MCQ: one correct choice, marked automatically. STRUCTURED: a written answer the lecturer marks.
+enum QuestionType {
+  MCQ
+  STRUCTURED
+}
+
+enum QuestionDifficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
 model Assessment {
   id                String               @id @default(uuid())
   courseId          String               @map("course_id")
@@ -1563,6 +1627,7 @@ model Assessment {
   createdBy         User                 @relation("AssessmentCreator", fields: [createdById], references: [id])
   reviewedBy        User?                @relation("AssessmentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
   questions         AssessmentQuestion[]
+  sections          AssessmentSection[]
   attempts          AssessmentAttempt[]
 
   @@index([courseId, status])
@@ -1572,18 +1637,38 @@ model Assessment {
   @@map("assessments")
 }
 
+/// A part of a paper (e.g. "Section A: Multiple choice", "Section B: Structured questions").
+model AssessmentSection {
+  id           String               @id @default(uuid())
+  assessmentId String               @map("assessment_id")
+  order        Int
+  title        String               @db.VarChar(160)
+  instructions String?              @db.Text
+  assessment   Assessment           @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questions    AssessmentQuestion[]
+
+  @@index([assessmentId, order])
+  @@map("assessment_sections")
+}
+
 model AssessmentQuestion {
   id           String             @id @default(uuid())
   assessmentId String             @map("assessment_id")
+  sectionId    String?            @map("section_id")
   order        Int
+  type         QuestionType       @default(MCQ)
   text         String             @db.Text
   marks        Float              @default(1)
   explanation  String?            @db.Text
+  /// Structured questions: the model answer / marking guide (staff only).
+  answerGuide  String?            @map("answer_guide") @db.Text
   assessment   Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  section      AssessmentSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
   choices      AssessmentChoice[]
   answers      AssessmentAnswer[]
 
   @@index([assessmentId, order])
+  @@index([sectionId])
   @@map("assessment_questions")
 }
 
@@ -1612,6 +1697,10 @@ model AssessmentAttempt {
   autoSubmitted Boolean            @default(false) @map("auto_submitted")
   score         Float?
   maxScore      Float              @default(0) @map("max_score")
+  /// True while written (structured) answers still need the lecturer's marks.
+  needsMarking  Boolean            @default(false) @map("needs_marking")
+  markedAt      DateTime?          @map("marked_at")
+  markedById    String?            @map("marked_by_id")
   createdAt     DateTime           @default(now()) @map("created_at")
   updatedAt     DateTime           @updatedAt @map("updated_at")
   assessment    Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
@@ -1630,6 +1719,11 @@ model AssessmentAnswer {
   choiceId     String?            @map("choice_id")
   isCorrect    Boolean            @default(false) @map("is_correct")
   marksAwarded Float              @default(0) @map("marks_awarded")
+  /// Written answer to a structured question.
+  textAnswer   String?            @map("text_answer") @db.LongText
+  /// Lecturer's comment on a structured answer.
+  feedback     String?            @db.Text
+  markedAt     DateTime?          @map("marked_at")
   answeredAt   DateTime           @default(now()) @map("answered_at")
   attempt      AssessmentAttempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
   question     AssessmentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
@@ -1912,4 +2006,113 @@ model StoredFile {
   @@index([uploadedById, createdAt])
   @@index([status, createdAt])
   @@map("stored_files")
+}
+
+// ---------------------------------------------------------------------------
+// Timetable (built by the Head of HOSOM, published to students and lecturers)
+// ---------------------------------------------------------------------------
+
+enum TimetableSlotKind {
+  CLASS
+  EXAM
+}
+
+enum TimetableMode {
+  IN_PERSON
+  ONLINE
+  HYBRID
+}
+
+enum TimetableSlotStatus {
+  DRAFT
+  PUBLISHED
+}
+
+/// One session of a class (a course taught to an intake in a semester):
+/// a weekly class (day of week) or a dated examination.
+model TimetableSlot {
+  id             String              @id @default(uuid())
+  academicYearId String              @map("academic_year_id")
+  classId        String              @map("class_id")
+  kind           TimetableSlotKind   @default(CLASS)
+  /// 1 = Monday … 7 = Sunday (weekly classes).
+  dayOfWeek      Int?                @map("day_of_week")
+  /// The examination date (exams).
+  examDate       DateTime?           @map("exam_date") @db.Date
+  /// "HH:MM", Africa/Blantyre time.
+  startTime      String              @map("start_time") @db.VarChar(5)
+  endTime        String              @map("end_time") @db.VarChar(5)
+  venue          String?             @db.VarChar(120)
+  mode           TimetableMode       @default(IN_PERSON)
+  meetingUrl     String?             @map("meeting_url") @db.VarChar(500)
+  lecturerId     String?             @map("lecturer_id")
+  notes          String?             @db.VarChar(500)
+  status         TimetableSlotStatus @default(DRAFT)
+  publishedAt    DateTime?           @map("published_at")
+  createdById    String?             @map("created_by_id")
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+  academicYear   AcademicYear        @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  class          AcademicYearClass   @relation(fields: [classId], references: [id], onDelete: Cascade)
+  lecturer       User?               @relation("TimetableLecturer", fields: [lecturerId], references: [id], onDelete: SetNull)
+  createdBy      User?               @relation("TimetableCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([academicYearId, status])
+  @@index([classId])
+  @@index([lecturerId])
+  @@index([createdById])
+  @@map("timetable_slots")
+}
+
+// ---------------------------------------------------------------------------
+// Question bank: questions lecturers prepare ahead of time and reuse in papers
+// ---------------------------------------------------------------------------
+
+model QuestionBankItem {
+  id          String              @id @default(uuid())
+  courseId    String              @map("course_id")
+  createdById String              @map("created_by_id")
+  type        QuestionType        @default(MCQ)
+  text        String              @db.Text
+  marks       Float               @default(1)
+  explanation String?             @db.Text
+  answerGuide String?             @map("answer_guide") @db.Text
+  /// MCQ choices: [{ text, isCorrect }].
+  choices     Json?
+  topic       String?             @db.VarChar(120)
+  difficulty  QuestionDifficulty?
+  timesUsed   Int                 @default(0) @map("times_used")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+  course      Course              @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  createdBy   User                @relation("QuestionBankAuthor", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([courseId, type])
+  @@index([createdById])
+  @@map("question_bank_items")
+}
+
+// ---------------------------------------------------------------------------
+// Grading: how assignments, quizzes and exams make up a course mark (out of 100)
+// ---------------------------------------------------------------------------
+
+/// The school default has no course; a course row overrides the default for that course.
+model GradingScheme {
+  id                String   @id @default(uuid())
+  courseId          String?  @unique @map("course_id")
+  assignmentsWeight Float    @map("assignments_weight")
+  quizzesWeight     Float    @map("quizzes_weight")
+  examsWeight       Float    @map("exams_weight")
+  passMark          Float    @default(50) @map("pass_mark")
+  /// Letter grades: [{ grade, min, label }], highest first. Only used on the school default.
+  bands             Json?
+  notes             String?  @db.Text
+  updatedById       String?  @map("updated_by_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  course            Course?  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  updatedBy         User?    @relation("GradingSchemeEditor", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([updatedById])
+  @@map("grading_schemes")
 }

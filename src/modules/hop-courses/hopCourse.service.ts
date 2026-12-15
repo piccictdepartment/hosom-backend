@@ -1,6 +1,7 @@
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { z } from "zod";
+import { catalogueProgramFor, ensureCatalogueCourse, syncCatalogueCourse } from "../hop-programs/catalogueLink.service.js";
 import type {
   createHopCourseSchema,
   listHopCoursesSchema,
@@ -12,7 +13,22 @@ const hopCourseInclude = {
     select: { id: true, code: true, name: true },
   },
   referenceCourse: {
-    select: { id: true, code: true, title: true },
+    select: {
+      id: true,
+      code: true,
+      title: true,
+      // Where the course is scheduled: academic year, intake and semester.
+      yearClasses: {
+        select: {
+          id: true,
+          academicYear: { select: { id: true, name: true, isActive: true, closedAt: true } },
+          yearIntake: { select: { id: true, name: true } },
+          term: { select: { id: true, semester: true } },
+        },
+        orderBy: { createdAt: "desc" as const },
+        take: 20,
+      },
+    },
   },
 };
 
@@ -71,12 +87,29 @@ export const hopCourseService = {
       }
     }
 
-    return prisma.hopCourse.create({
-      data: {
-        ...input,
-        createdById: userId,
-      },
-      include: hopCourseInclude,
+    // Every offering is linked to a school catalogue course (under its programme) so it can be taught in academic years.
+    return prisma.$transaction(async (tx) => {
+      const referenceCourseId =
+        input.referenceCourseId ??
+        (await ensureCatalogueCourse(
+          tx,
+          {
+            code: input.code,
+            title: input.title,
+            description: input.description ?? null,
+            credits: input.credits ?? 3,
+            status: input.status ?? "ACTIVE",
+          },
+          await catalogueProgramFor(tx, input.hopProgramId),
+        ));
+      return tx.hopCourse.create({
+        data: {
+          ...input,
+          referenceCourseId,
+          createdById: userId,
+        },
+        include: hopCourseInclude,
+      });
     });
   },
 
@@ -84,7 +117,8 @@ export const hopCourseService = {
     id: string,
     input: z.infer<typeof updateHopCourseSchema>["body"],
   ) {
-    if (!(await prisma.hopCourse.findUnique({ where: { id }, select: { id: true } }))) {
+    const current = await prisma.hopCourse.findUnique({ where: { id } });
+    if (!current) {
       throw new AppError(404, "HOP_COURSE_NOT_FOUND", "Head of Programs course not found");
     }
 
@@ -108,10 +142,15 @@ export const hopCourseService = {
       }
     }
 
-    return prisma.hopCourse.update({
-      where: { id },
-      data: input,
-      include: hopCourseInclude,
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.hopCourse.update({ where: { id }, data: input });
+      const programId = await catalogueProgramFor(tx, updated.hopProgramId);
+      if (!updated.referenceCourseId) {
+        await tx.hopCourse.update({ where: { id }, data: { referenceCourseId: await ensureCatalogueCourse(tx, updated, programId) } });
+      } else if (updated.referenceCourseId === current.referenceCourseId) {
+        await syncCatalogueCourse(tx, updated.referenceCourseId, current.code, updated, "hopProgramId" in input ? programId : undefined);
+      }
+      return tx.hopCourse.findUniqueOrThrow({ where: { id }, include: hopCourseInclude });
     });
   },
 

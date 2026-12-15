@@ -1,3 +1,4 @@
+import { notifyCourseAssignment } from "../courses/course.service.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma, SubmissionStatus } from "../../generated/prisma/client.js";
@@ -91,6 +92,7 @@ export const lecturerService = {
     if (found.length !== unique.length) throw new AppError(400, "COURSE_NOT_FOUND", "One or more courses were not found");
 
     const primary = new Set(primaryCourseIds ?? unique);
+    const before = new Set((await prisma.courseLecturer.findMany({ where: { lecturerId: id }, select: { courseId: true } })).map((row) => row.courseId));
     await prisma.$transaction([
       prisma.courseLecturer.deleteMany({ where: { lecturerId: id, courseId: { notIn: unique } } }),
       ...unique.map((courseId) =>
@@ -101,6 +103,10 @@ export const lecturerService = {
         }),
       ),
     ]);
+    const added = unique.filter((courseId) => !before.has(courseId));
+    const removed = [...before].filter((courseId) => !unique.includes(courseId));
+    void notifyCourseAssignment([id], added, true);
+    void notifyCourseAssignment([id], removed, false);
     return this.getById(id);
   },
 

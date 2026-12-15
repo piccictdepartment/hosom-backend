@@ -24,6 +24,7 @@ import {
 import { isEmailEnabled } from "../../integrations/email/mailer.js";
 import { notifyAccountCreated, notifyEnrolment } from "../../integrations/email/notifications.js";
 import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
+import { notifyLater } from "../notifications/notification.service.js";
 
 import type {
   CreateIntakeInput,
@@ -200,10 +201,21 @@ export const admissionService = {
       );
     }
 
-    return admissionRepository.updateIntake(id, {
+    const updatedIntake = await admissionRepository.updateIntake(id, {
       status,
       ...(status === "PUBLISHED" ? { publishedAt: new Date() } : {}),
     });
+    if (status !== intake.status && (status === "PUBLISHED" || status === "CLOSED")) {
+      const note = {
+        title: status === "PUBLISHED" ? "Intake open for applications" : "Intake closed",
+        message: status === "PUBLISHED" ? `"${intake.name}" is now published and accepting applications.` : `"${intake.name}" is closed to new applications.`,
+        entityType: "intake",
+        entityId: id,
+      };
+      notifyLater({ roles: ["SECRETARIAT"] }, { ...note, href: "/portal/secretariat/applications" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"] }, { ...note, href: "/portal/head-of-programs/intake-management" });
+    }
+    return updatedIntake;
   },
 
   async listPublicIntakes() {
@@ -334,6 +346,11 @@ export const admissionService = {
       action: "APPLICATION_SUBMITTED",
       notes: "Candidate submitted an admission application",
     });
+
+    notifyLater(
+      { roles: ["SECRETARIAT"] },
+      { title: "New application received", message: `${application.firstName} ${application.surname} submitted application ${application.reference}.`, entityType: "application", entityId: application.id, href: "/portal/secretariat/applications" },
+    );
 
     // Confirmation email is sent in the background; a mail failure never fails the submission.
     try {
@@ -733,6 +750,11 @@ export const admissionService = {
         },
       });
 
+      notifyLater(
+        { roles: ["HEAD_OF_PROGRAMS"] },
+        { title: "Admissions awaiting approval", message: `Selection batch "${batch.name}" (${batch.selections.length} applicant${batch.selections.length === 1 ? "" : "s"}) was submitted for your approval.`, entityType: "admission-batch", entityId: batchId, href: "/portal/head-of-programs/admission-approvals" },
+      );
+
       for (const selection of batch.selections) {
         await tx.application.update({
           where: { id: selection.applicationId },
@@ -819,6 +841,18 @@ export const admissionService = {
           },
         });
       }
+
+      const verb = input.decision === "APPROVED" ? "approved" : input.decision === "RETURNED" ? "returned for changes" : "rejected";
+      notifyLater(
+        { roles: ["SECRETARIAT"], users: [batch.createdById], except: [approverId] },
+        {
+          title: `Admissions ${verb}`,
+          message: `Head of Programs ${verb} selection batch "${batch.name}".${input.comments ? ` Comment: ${input.comments}` : ""}${input.decision === "APPROVED" ? " You can now finalise admissions." : ""}`,
+          entityType: "admission-batch",
+          entityId: batchId,
+          href: "/portal/secretariat/admissions",
+        },
+      );
 
       return {
         batch: updatedBatch,
@@ -1027,6 +1061,11 @@ export const admissionService = {
 
     // Emailed over SMTP once the transaction has committed; failures are retried by the email job.
     dispatchApplicationNotificationsInBackground(admissionNotificationIds);
+    if (result.admittedCount) {
+      const note = { title: "Applicants admitted", message: `${result.admittedCount} applicant${result.admittedCount === 1 ? " was" : "s were"} admitted from "${batch.name}".`, entityType: "admission-batch", entityId: batchId };
+      notifyLater({ roles: ["SECRETARIAT"] }, { ...note, href: "/portal/secretariat/admissions" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"] }, { ...note, href: "/portal/head-of-programs/admission-approvals" });
+    }
 
     return result;
   },
@@ -1144,6 +1183,12 @@ export const admissionService = {
             notes: "Confirmed admission forwarded to Secretariat Enrolment",
           },
         });
+      }
+      if (toForward.length) {
+        notifyLater(
+          { roles: ["SECRETARIAT"] },
+          { title: "Ready for enrolment", message: `${toForward.length} admitted applicant${toForward.length === 1 ? " is" : "s are"} ready to be enrolled from "${batch.name}".`, entityType: "admission-batch", entityId: batchId, href: "/portal/secretariat/enrolment" },
+        );
       }
       return { forwardedCount: toForward.length };
     });
@@ -1418,6 +1463,17 @@ export const admissionService = {
       }
     }
     for (const enrolment of enrolmentEmails) notifyEnrolment(enrolment);
+
+    if (result.enrolledCount) {
+      const studentUsers = await prisma.student.findMany({ where: { id: { in: result.applications.map((row) => row.studentId) } }, select: { userId: true } });
+      notifyLater(
+        { users: studentUsers.map((row) => row.userId) },
+        { title: "Welcome to HOSOM", message: "You have been enrolled as a student. Your courses, timetable and fees are now available in your portal.", entityType: "student", href: "/portal/student/overview" },
+      );
+      const note = { title: "New students enrolled", message: `${result.enrolledCount} new student${result.enrolledCount === 1 ? " was" : "s were"} enrolled by the Secretariat.`, entityType: "student" };
+      notifyLater({ roles: ["FINANCE"], except: [actorId] }, { ...note, message: `${note.message} Check their fee accounts.`, href: "/portal/finance/fee-accounts" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"], except: [actorId] }, { ...note, href: "/portal/head-of-programs/enrolment-monitoring" });
+    }
 
     return result;
   },

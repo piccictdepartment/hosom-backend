@@ -1,6 +1,23 @@
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { LiveClassStatus, Prisma, Role } from "../../generated/prisma/client.js";
+import { notifyLater } from "../notifications/notification.service.js";
+
+function classWhen(date: Date) {
+  return date.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function notifyClassStudents(
+  row: { id: string; title: string; courseId: string; startsAt: Date; course?: { code: string } | null },
+  actorId: string,
+  title: string,
+  message: string,
+) {
+  notifyLater(
+    { courseStudents: [row.courseId], except: [actorId] },
+    { title, message: `${row.course?.code ? `${row.course.code}: ` : ""}${message}`, entityType: "live-class", entityId: row.id, href: "/portal/student/learning-space" },
+  );
+}
 import {
   assertCourseTeachingAccess,
   assertStudentEnrolled,
@@ -183,6 +200,9 @@ export const liveClassService = {
       },
       include: liveClassInclude,
     });
+    if (created.status === "SCHEDULED") {
+      notifyClassStudents(created, userId, "Live class scheduled", `"${created.title}" is scheduled for ${classWhen(created.startsAt)} (${created.durationMinutes} min).`);
+    }
     return present(created);
   },
 
@@ -241,6 +261,16 @@ export const liveClassService = {
       return row;
     });
 
+    if (updated.status === "SCHEDULED" && existing.status !== "SCHEDULED") {
+      notifyClassStudents(updated, userId, existing.status === "CANCELLED" ? "Live class rescheduled" : "Live class scheduled", `"${updated.title}" is scheduled for ${classWhen(updated.startsAt)}.`);
+    } else if (updated.status === "SCHEDULED" && updated.startsAt.getTime() !== existing.startsAt.getTime()) {
+      notifyClassStudents(updated, userId, "Live class time changed", `"${updated.title}" moved to ${classWhen(updated.startsAt)}.`);
+    } else if (updated.status === "SCHEDULED" && (changes.meetingUrl !== undefined && changes.meetingUrl !== existing.meetingUrl)) {
+      notifyClassStudents(updated, userId, "Live class link updated", `The joining link for "${updated.title}" has changed.`);
+    }
+    if (publishRecording && changes.recordingUrl) {
+      notifyClassStudents(updated, userId, "Class recording available", `The recording of "${updated.title}" is now in your learning space.`);
+    }
     return present(updated);
   },
 
@@ -255,6 +285,9 @@ export const liveClassService = {
       data: { status: "CANCELLED", cancelReason: reason ?? null },
       include: liveClassInclude,
     });
+    if (existing.status === "SCHEDULED") {
+      notifyClassStudents(updated, userId, "Live class cancelled", `"${updated.title}" on ${classWhen(updated.startsAt)} was cancelled${reason ? `: ${reason}` : "."}`);
+    }
     return present(updated);
   },
 

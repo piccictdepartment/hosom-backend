@@ -37,6 +37,7 @@ export const UPLOAD_CATEGORIES = [
   "records",
   "requisitions",
   "finance",
+  "fee-proofs",
   "general",
 ] as const;
 

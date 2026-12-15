@@ -1,3 +1,4 @@
+import { notifyLater } from "../notifications/notification.service.js";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
 import { env } from "../../config/env.js";
@@ -179,6 +180,7 @@ export const authService = {
         data: { revokedAt: new Date() },
       }),
     ]);
+    notifyLater({ users: [userId] }, { title: "Password changed", message: "Your password was changed and your other sessions were signed out. If this wasn't you, contact the system administrator.", entityType: "user", entityId: userId });
   },
 
   async forgotPassword(email: string) {
@@ -250,6 +252,7 @@ export const authService = {
       }),
     ]);
 
+    notifyLater({ users: [resetRecord.userId] }, { title: "Password reset", message: "Your password was reset using a reset link. If this wasn't you, contact the system administrator.", entityType: "user", entityId: resetRecord.userId });
     return { message: "Password has been reset successfully." };
   },
 };

@@ -7,7 +7,23 @@ import {
   requireStudentForUser,
 } from "../../utils/courseAccess.js";
 import { recordAudit } from "../audit-logs/audit.service.js";
-import type { AssessmentInput, ListQuery } from "./assessment.validation.js";
+import { notifyLater } from "../notifications/notification.service.js";
+
+type PaperRef = { id: string; kind: string; title: string; courseId: string; createdById: string; closesAt: Date; course: { code: string; title: string } | null };
+
+function paperName(paper: PaperRef) {
+  return `${paper.kind === "EXAM" ? "exam" : "quiz"} "${paper.title}"${paper.course ? ` (${paper.course.code})` : ""}`;
+}
+
+function when(date: Date) {
+  return date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Lecturer who wrote the paper plus the course's lecturers. */
+function authors(paper: PaperRef) {
+  return { users: [paper.createdById], courseLecturers: [paper.courseId] };
+}
+import type { AnswerInput, AssessmentInput, ListQuery } from "./assessment.validation.js";
 
 /**
  * Online assessments: multiple-choice quizzes and exams.
@@ -86,6 +102,7 @@ const listInclude = {
 
 const fullInclude = {
   ...listInclude,
+  sections: { orderBy: { order: "asc" } },
   questions: { orderBy: { order: "asc" }, include: { choices: { orderBy: { order: "asc" } } } },
 } satisfies Prisma.AssessmentInclude;
 
@@ -119,20 +136,87 @@ async function staffCourseFilter(actor: Actor): Promise<Prisma.AssessmentWhereIn
   throw new AppError(403, "FORBIDDEN", "You do not have access to quizzes and exams");
 }
 
-function questionData(questions: AssessmentInput["questions"]) {
-  return questions.map((question, index) => ({
-    order: index + 1,
-    text: question.text,
-    marks: question.marks,
-    explanation: question.explanation ?? null,
-    choices: {
-      create: question.choices.map((choice, choiceIndex) => ({
-        order: choiceIndex + 1,
-        text: choice.text,
-        isCorrect: choice.isCorrect,
-      })),
-    },
-  }));
+type PaperContent = {
+  sections: { title: string; instructions: string | null }[];
+  questions: {
+    type: "MCQ" | "STRUCTURED";
+    section?: number | null;
+    text: string;
+    marks: number;
+    explanation: string | null;
+    answerGuide?: string | null;
+    choices: { text: string; isCorrect: boolean }[];
+  }[];
+};
+
+/** Replaces a paper's sections and questions. Questions are numbered straight through the paper, section by section. */
+async function writePaper(tx: Prisma.TransactionClient, assessmentId: string, content: PaperContent) {
+  await tx.assessmentQuestion.deleteMany({ where: { assessmentId } });
+  await tx.assessmentSection.deleteMany({ where: { assessmentId } });
+  const sectionIds: string[] = [];
+  for (const [index, section] of content.sections.entries()) {
+    const row = await tx.assessmentSection.create({
+      data: { assessmentId, order: index + 1, title: section.title, instructions: section.instructions ?? null },
+      select: { id: true },
+    });
+    sectionIds.push(row.id);
+  }
+  // Keep questions grouped by section so numbering follows the printed paper.
+  const ordered = content.sections.length
+    ? [...content.questions].map((question, index) => ({ question, index })).sort((a, b) => (a.question.section ?? 0) - (b.question.section ?? 0) || a.index - b.index).map((row) => row.question)
+    : content.questions;
+  for (const [index, question] of ordered.entries()) {
+    const mcq = question.type === "MCQ";
+    await tx.assessmentQuestion.create({
+      data: {
+        assessmentId,
+        sectionId: content.sections.length ? (sectionIds[question.section ?? 0] ?? null) : null,
+        order: index + 1,
+        type: question.type,
+        text: question.text,
+        marks: question.marks,
+        explanation: question.explanation ?? null,
+        answerGuide: mcq ? null : (question.answerGuide ?? null),
+        choices: mcq
+          ? { create: question.choices.map((choice, choiceIndex) => ({ order: choiceIndex + 1, text: choice.text, isCorrect: choice.isCorrect })) }
+          : undefined,
+      },
+    });
+  }
+}
+
+const hasWritten = (questions: { type: string }[]) => questions.some((question) => question.type === "STRUCTURED");
+
+/** A stored paper's sections and questions, in the shape writePaper takes. */
+function contentOf(paper: Prisma.AssessmentGetPayload<{ include: typeof fullInclude }>): PaperContent {
+  const sectionIndex = new Map(paper.sections.map((section, index) => [section.id, index]));
+  return {
+    sections: paper.sections.map((section) => ({ title: section.title, instructions: section.instructions })),
+    questions: paper.questions.map((question) => ({
+      type: question.type,
+      section: question.sectionId ? (sectionIndex.get(question.sectionId) ?? null) : null,
+      text: question.text,
+      marks: question.marks,
+      explanation: question.explanation,
+      answerGuide: question.answerGuide,
+      choices: question.choices.map((choice) => ({ text: choice.text, isCorrect: choice.isCorrect })),
+    })),
+  };
+}
+
+/** Recomputes an attempt's score from its answers and whether written answers are still waiting for marks. */
+async function rescore(tx: Prisma.TransactionClient, attemptId: string) {
+  const attempt = await tx.assessmentAttempt.findUniqueOrThrow({
+    where: { id: attemptId },
+    include: { answers: true, assessment: { select: { questions: { select: { id: true, type: true } } } } },
+  });
+  const written = attempt.assessment.questions.filter((question) => question.type === "STRUCTURED");
+  const marked = new Set(attempt.answers.filter((answer) => answer.markedAt).map((answer) => answer.questionId));
+  const score = round(attempt.answers.reduce((sum, answer) => sum + answer.marksAwarded, 0));
+  return tx.assessmentAttempt.update({
+    where: { id: attemptId },
+    data: { score, needsMarking: written.some((question) => !marked.has(question.id)) },
+  });
 }
 
 const totalOf = (questions: { marks: number }[]) => round(questions.reduce((sum, row) => sum + row.marks, 0));
@@ -166,13 +250,15 @@ async function finalizeAttempt(attemptId: string, auto: boolean) {
     const attempt = await tx.assessmentAttempt.findUnique({
       where: { id: attemptId },
       include: {
-        answers: { include: { choice: true, question: { select: { marks: true } } } },
-        assessment: { select: { totalMarks: true } },
+        answers: { include: { choice: true, question: { select: { marks: true, type: true } } } },
+        assessment: { select: { totalMarks: true, questions: { select: { type: true } } } },
       },
     });
     if (!attempt || attempt.status === "SUBMITTED") return attempt;
+    // Multiple choice is marked now; written answers wait for the lecturer.
     let score = 0;
     for (const answer of attempt.answers) {
+      if (answer.question.type !== "MCQ") continue;
       const correct = Boolean(answer.choice?.isCorrect);
       const marks = correct ? answer.question.marks : 0;
       score += marks;
@@ -187,8 +273,8 @@ async function finalizeAttempt(attemptId: string, auto: boolean) {
         autoSubmitted: auto,
         score: round(score),
         maxScore: attempt.assessment.totalMarks,
+        needsMarking: hasWritten(attempt.assessment.questions),
       },
-      include: { answers: { include: { choice: true, question: { select: { marks: true } } } }, assessment: { select: { totalMarks: true } } },
     });
   });
 }
@@ -215,7 +301,7 @@ async function withStats(rows: ListRow[]) {
   await finalizeExpired({ assessmentId: { in: ids } });
   const submitted = await prisma.assessmentAttempt.findMany({
     where: { assessmentId: { in: ids }, status: "SUBMITTED" },
-    select: { assessmentId: true, studentId: true, score: true, maxScore: true },
+    select: { assessmentId: true, studentId: true, score: true, maxScore: true, needsMarking: true },
   });
   // Distinct students per course (a student can hold more than one enrolment row for a course).
   const enrolledRows = await prisma.enrollment.findMany({
@@ -239,6 +325,7 @@ async function withStats(rows: ListRow[]) {
         eligibleStudents: enrolledRows.filter((item) => item.courseId === row.courseId).length,
         studentsSubmitted: best.size,
         submittedAttempts: mine.length,
+        toMark: mine.filter((item) => item.needsMarking).length,
         averagePercent: scores.length ? round(scores.reduce((a, b) => a + b, 0) / scores.length) : null,
         passRate:
           scores.length && row.passMark !== null
@@ -272,22 +359,20 @@ export const assessmentService = {
     if (actor.role === "LECTURER") await assertCourseTeachingAccess(actor.id, actor.role, item.courseId);
     else await staffCourseFilter(actor);
     const [withStat] = await withStats([item]);
-    return { ...withStat!, questions: item.questions };
+    return { ...withStat!, questions: item.questions, sections: item.sections };
   },
 
   async create(actor: Actor, input: AssessmentInput) {
     await assertCanAuthor(actor, input.courseId);
     const course = await prisma.course.findUnique({ where: { id: input.courseId }, select: { status: true } });
     if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
-    const created = await prisma.assessment.create({
-      data: {
-        ...normalise(input),
-        courseId: input.courseId,
-        createdById: actor.id,
-        totalMarks: totalOf(input.questions),
-        questions: { create: questionData(input.questions) },
-      },
-      select: { id: true, kind: true, title: true },
+    const created = await prisma.$transaction(async (tx) => {
+      const row = await tx.assessment.create({
+        data: { ...normalise(input), courseId: input.courseId, createdById: actor.id, totalMarks: totalOf(input.questions) },
+        select: { id: true, kind: true, title: true },
+      });
+      await writePaper(tx, row.id, input);
+      return row;
     });
     audit(actor, "assessment.create", created.id, `Created ${created.kind.toLowerCase()} "${created.title}"`);
     return this.getForStaff(actor, created.id);
@@ -306,18 +391,10 @@ export const assessmentService = {
           : "Approved papers can't be edited. Use Extend to change the closing time, or duplicate it.",
       );
     }
-    await prisma.$transaction([
-      prisma.assessmentQuestion.deleteMany({ where: { assessmentId: id } }),
-      prisma.assessment.update({
-        where: { id },
-        data: {
-          ...normalise(input),
-          courseId: input.courseId,
-          totalMarks: totalOf(input.questions),
-          questions: { create: questionData(input.questions) },
-        },
-      }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      await tx.assessment.update({ where: { id }, data: { ...normalise(input), courseId: input.courseId, totalMarks: totalOf(input.questions) } });
+      await writePaper(tx, id, input);
+    });
     audit(actor, "assessment.update", id, `Updated "${input.title}"`);
     return this.getForStaff(actor, id);
   },
@@ -352,18 +429,10 @@ export const assessmentService = {
         resultsRelease: current.resultsRelease,
         showAnswers: current.showAnswers,
         totalMarks: current.totalMarks,
-        questions: {
-          create: current.questions.map((question) => ({
-            order: question.order,
-            text: question.text,
-            marks: question.marks,
-            explanation: question.explanation,
-            choices: { create: question.choices.map((choice) => ({ order: choice.order, text: choice.text, isCorrect: choice.isCorrect })) },
-          })),
-        },
       },
       select: { id: true },
     });
+    await prisma.$transaction(async (tx) => writePaper(tx, copy.id, contentOf(current)));
     audit(actor, "assessment.duplicate", copy.id, `Duplicated "${current.title}"`);
     return this.getForStaff(actor, copy.id);
   },
@@ -379,13 +448,17 @@ export const assessmentService = {
     if (current.closesAt <= new Date()) problems.push("set a closing time in the future");
     if (current.kind === "EXAM" && !current.durationMinutes) problems.push("set a time limit for the exam");
     current.questions.forEach((question) => {
-      if (question.choices.filter((choice) => choice.isCorrect).length !== 1) {
+      if (question.type === "MCQ" && question.choices.filter((choice) => choice.isCorrect).length !== 1) {
         problems.push(`mark exactly one correct answer for question ${question.order}`);
       }
     });
     if (problems.length) throw new AppError(400, "ASSESSMENT_INCOMPLETE", `Before submitting, ${problems.join("; ")}.`);
     await prisma.assessment.update({ where: { id }, data: { status: "PENDING_APPROVAL", submittedAt: new Date() } });
     audit(actor, "assessment.submit", id, `Submitted "${current.title}" for approval`);
+    notifyLater(
+      { roles: ["HEAD_OF_PROGRAMS"], except: [actor.id] },
+      { title: `${current.kind === "EXAM" ? "Exam" : "Quiz"} awaiting approval`, message: `The ${paperName(current)} was submitted for approval.`, entityType: "assessment", entityId: id, href: "/portal/head-of-programs/exam-approval" },
+    );
     return this.getForStaff(actor, id);
   },
 
@@ -411,6 +484,20 @@ export const assessmentService = {
       data: { status: "APPROVED", reviewedById: actor.id, reviewedAt: now, reviewNote: note, publishedAt: now },
     });
     audit(actor, "assessment.approve", id, `Approved "${current.title}"; students can now see it`);
+    notifyLater(
+      { ...authors(current), except: [actor.id] },
+      { title: `${current.kind === "EXAM" ? "Exam" : "Quiz"} approved`, message: `Your ${paperName(current)} was approved and is now visible to students.${note ? ` Note: ${note}` : ""}`, entityType: "assessment", entityId: id, href: "/portal/lecturer/quizzes-and-exams" },
+    );
+    notifyLater(
+      { courseStudents: [current.courseId] },
+      {
+        title: current.kind === "EXAM" ? "New exam scheduled" : "New quiz available",
+        message: `The ${paperName(current)} opens ${when(current.opensAt)} and closes ${when(current.closesAt)}.`,
+        entityType: "assessment",
+        entityId: id,
+        href: "/portal/student/quizzes-and-exams",
+      },
+    );
     return this.getForStaff(actor, id);
   },
 
@@ -423,6 +510,10 @@ export const assessmentService = {
       data: { status: "CHANGES_REQUESTED", reviewedById: actor.id, reviewedAt: new Date(), reviewNote: note },
     });
     audit(actor, "assessment.request-changes", id, `Requested changes to "${current.title}"`);
+    notifyLater(
+      { ...authors(current), except: [actor.id] },
+      { title: "Changes requested", message: `Head of Programs asked for changes to your ${paperName(current)}: ${note}`, entityType: "assessment", entityId: id, href: "/portal/lecturer/quizzes-and-exams" },
+    );
     return this.getForStaff(actor, id);
   },
 
@@ -435,6 +526,10 @@ export const assessmentService = {
     }
     await prisma.assessment.update({ where: { id }, data: { closesAt } });
     audit(actor, "assessment.extend", id, `Moved the closing time of "${current.title}" to ${closesAt.toISOString()}`);
+    notifyLater(
+      { courseStudents: [current.courseId], except: [actor.id] },
+      { title: "Deadline extended", message: `The ${paperName(current)} now closes ${when(closesAt)}.`, entityType: "assessment", entityId: id, href: "/portal/student/quizzes-and-exams" },
+    );
     return this.getForStaff(actor, id);
   },
 
@@ -453,6 +548,7 @@ export const assessmentService = {
     for (const answer of answers) {
       const question = questions.get(answer.questionId);
       if (!question) throw new AppError(400, "INVALID_QUESTION", "A question does not belong to this paper");
+      if (question.type !== "MCQ") throw new AppError(400, "NOT_MULTIPLE_CHOICE", "Only multiple-choice questions have an answer key");
       if (!question.choices.some((choice) => choice.id === answer.choiceId)) {
         throw new AppError(400, "INVALID_CHOICE", "A chosen answer does not belong to its question");
       }
@@ -467,11 +563,15 @@ export const assessmentService = {
       }
       const attempts = await tx.assessmentAttempt.findMany({
         where: { assessmentId: id, status: "SUBMITTED" },
-        include: { answers: { include: { choice: true, question: { select: { marks: true } } } } },
+        include: { answers: { include: { choice: true, question: { select: { marks: true, type: true } } } } },
       });
       for (const attempt of attempts) {
         let score = 0;
         for (const answer of attempt.answers) {
+          if (answer.question.type !== "MCQ") {
+            score += answer.marksAwarded;
+            continue;
+          }
           const correct = Boolean(answer.choice?.isCorrect);
           const marks = correct ? answer.question.marks : 0;
           score += marks;
@@ -489,6 +589,12 @@ export const assessmentService = {
       id,
       `Corrected the answer to ${changes.length} question(s) of "${current.title}" and re-marked ${remarked} attempt(s)`,
     );
+    if (remarked && current.resultsReleasedAt) {
+      notifyLater(
+        { courseStudents: [current.courseId] },
+        { title: "Marks updated", message: `The answer key for the ${paperName(current)} was corrected and attempts were re-marked. Check your updated score.`, entityType: "assessment", entityId: id, href: "/portal/student/quizzes-and-exams" },
+      );
+    }
     return { assessment: await this.getForStaff(actor, id), changedQuestions: changes.length, remarkedAttempts: remarked };
   },
 
@@ -500,6 +606,10 @@ export const assessmentService = {
     }
     await prisma.assessment.update({ where: { id }, data: { resultsReleasedAt: new Date() } });
     audit(actor, "assessment.release-results", id, `Released marks for "${current.title}"`);
+    notifyLater(
+      { courseStudents: [current.courseId], except: [actor.id] },
+      { title: "Results released", message: `Marks for the ${paperName(current)} are now available.`, entityType: "assessment", entityId: id, href: "/portal/student/quizzes-and-exams" },
+    );
     return this.getForStaff(actor, id);
   },
 
@@ -521,7 +631,7 @@ export const assessmentService = {
       where: { assessmentId: id },
       include: {
         student: { select: { id: true, studentNumber: true, user: { select: { firstName: true, surname: true, email: true } } } },
-        answers: { select: { questionId: true, choiceId: true, isCorrect: true } },
+        answers: { select: { questionId: true, choiceId: true, isCorrect: true, marksAwarded: true, markedAt: true } },
       },
       orderBy: [{ studentId: "asc" }, { number: "asc" }],
     });
@@ -555,6 +665,7 @@ export const assessmentService = {
               passed: item.passMark === null ? null : bestPercent! >= item.passMark,
               submittedAt: best.submittedAt,
               autoSubmitted: best.autoSubmitted,
+              needsMarking: best.needsMarking,
               durationSeconds: best.submittedAt ? Math.round((best.submittedAt.getTime() - best.startedAt.getTime()) / 1000) : null,
             }
           : null,
@@ -566,14 +677,20 @@ export const assessmentService = {
     const questions = item.questions.map((question) => {
       const answers = submittedAttempts.flatMap((row) => row.answers.filter((answer) => answer.questionId === question.id));
       const correct = answers.filter((answer) => answer.isCorrect).length;
+      const markedWritten = answers.filter((answer) => answer.markedAt);
       return {
         id: question.id,
         order: question.order,
+        type: question.type,
         text: question.text,
         marks: question.marks,
+        averageMarks:
+          question.type === "STRUCTURED" && markedWritten.length
+            ? round(markedWritten.reduce((sum, answer) => sum + answer.marksAwarded, 0) / markedWritten.length)
+            : null,
         answered: answers.length,
         skipped: submittedAttempts.length - answers.length,
-        correctRate: submittedAttempts.length ? Math.round((correct / submittedAttempts.length) * 100) : null,
+        correctRate: question.type === "MCQ" && submittedAttempts.length ? Math.round((correct / submittedAttempts.length) * 100) : null,
         choices: question.choices.map((choice) => ({
           id: choice.id,
           text: choice.text,
@@ -593,10 +710,14 @@ export const assessmentService = {
       { label: "80–100%", min: 80, max: 101 },
     ].map((band) => ({ label: band.label, count: percents.filter((value) => value >= band.min && value < band.max).length }));
 
+    const toMark = submittedAttempts
+      .filter((row) => row.needsMarking)
+      .map((row) => ({ attemptId: row.id, number: row.number, submittedAt: row.submittedAt, student: row.student }));
     return {
       assessment: item,
       roster,
       questions,
+      toMark,
       distribution: bands,
       summary: {
         highest: percents.length ? Math.max(...percents) : null,
@@ -604,6 +725,100 @@ export const assessmentService = {
         median: percents.length ? [...percents].sort((a, b) => a - b)[Math.floor(percents.length / 2)]! : null,
       },
     };
+  },
+
+  /** One student's script, for marking written answers. */
+  async getScript(actor: Actor, id: string, attemptId: string) {
+    const paper = await this.getForStaff(actor, id);
+    const attempt = await prisma.assessmentAttempt.findFirst({
+      where: { id: attemptId, assessmentId: id },
+      include: {
+        answers: true,
+        student: { select: { id: true, studentNumber: true, user: { select: { firstName: true, surname: true, email: true } } } },
+      },
+    });
+    if (!attempt) throw new AppError(404, "ATTEMPT_NOT_FOUND", "Script not found");
+    if (attempt.status !== "SUBMITTED") throw new AppError(409, "ATTEMPT_RUNNING", "This student is still writing");
+    const answers = new Map(attempt.answers.map((answer) => [answer.questionId, answer]));
+    return {
+      attempt: {
+        id: attempt.id,
+        number: attempt.number,
+        submittedAt: attempt.submittedAt,
+        autoSubmitted: attempt.autoSubmitted,
+        score: attempt.score,
+        maxScore: attempt.maxScore,
+        needsMarking: attempt.needsMarking,
+        markedAt: attempt.markedAt,
+      },
+      student: attempt.student,
+      sections: paper.sections,
+      questions: paper.questions.map((question) => {
+        const answer = answers.get(question.id);
+        return {
+          id: question.id,
+          order: question.order,
+          sectionId: question.sectionId,
+          type: question.type,
+          text: question.text,
+          marks: question.marks,
+          answerGuide: question.answerGuide,
+          choices: question.choices.map((choice) => ({ id: choice.id, text: choice.text, isCorrect: choice.isCorrect })),
+          answer: answer
+            ? {
+                choiceId: answer.choiceId,
+                text: answer.textAnswer,
+                isCorrect: answer.isCorrect,
+                marksAwarded: answer.marksAwarded,
+                feedback: answer.feedback,
+                markedAt: answer.markedAt,
+              }
+            : null,
+        };
+      }),
+    };
+  },
+
+  /** Saves the lecturer's marks for written answers, then re-totals the script. */
+  async markScript(actor: Actor, id: string, attemptId: string, marks: { questionId: string; marksAwarded: number; feedback: string | null }[]) {
+    const paper = await requireAssessment(id);
+    await assertCanAuthor(actor, paper.courseId);
+    const attempt = await prisma.assessmentAttempt.findFirst({ where: { id: attemptId, assessmentId: id }, select: { id: true, status: true, needsMarking: true, studentId: true } });
+    if (!attempt) throw new AppError(404, "ATTEMPT_NOT_FOUND", "Script not found");
+    if (attempt.status !== "SUBMITTED") throw new AppError(409, "ATTEMPT_RUNNING", "This student is still writing");
+    const questions = new Map(paper.questions.map((question) => [question.id, question]));
+    for (const row of marks) {
+      const question = questions.get(row.questionId);
+      if (!question) throw new AppError(400, "INVALID_QUESTION", "A question does not belong to this paper");
+      if (question.type !== "STRUCTURED") throw new AppError(400, "AUTO_MARKED", `Question ${question.order} is multiple choice and is marked automatically`);
+      if (row.marksAwarded > question.marks) {
+        throw new AppError(400, "TOO_MANY_MARKS", `Question ${question.order} is worth at most ${question.marks} mark${question.marks === 1 ? "" : "s"}`);
+      }
+    }
+    const now = new Date();
+    const updated = await prisma.$transaction(async (tx) => {
+      for (const row of marks) {
+        await tx.assessmentAnswer.upsert({
+          where: { attemptId_questionId: { attemptId, questionId: row.questionId } },
+          create: { attemptId, questionId: row.questionId, marksAwarded: row.marksAwarded, feedback: row.feedback, markedAt: now },
+          update: { marksAwarded: row.marksAwarded, feedback: row.feedback, markedAt: now },
+        });
+      }
+      const scored = await rescore(tx, attemptId);
+      return tx.assessmentAttempt.update({
+        where: { id: attemptId },
+        data: { markedAt: scored.needsMarking ? null : now, markedById: actor.id },
+      });
+    });
+    audit(actor, "assessment.mark-script", id, `Marked ${marks.length} written answer(s) on "${paper.title}"`);
+    if (attempt.needsMarking && !updated.needsMarking && resultsVisible(paper)) {
+      const student = await prisma.student.findUnique({ where: { id: attempt.studentId }, select: { userId: true } });
+      notifyLater(
+        { users: [student?.userId] },
+        { title: `${paper.kind === "EXAM" ? "Exam" : "Quiz"} marked`, message: `Your ${paperName(paper)} has been marked. See your score and the lecturer's comments.`, entityType: "assessment", entityId: id, href: "/portal/student/quizzes-and-exams" },
+      );
+    }
+    return this.getScript(actor, id, attemptId);
   },
 
   // ------------------------------------------------------
@@ -683,12 +898,18 @@ export const assessmentService = {
       where: { id: attempt.assessmentId },
       include: {
         course: { select: { id: true, code: true, title: true } },
+        sections: { orderBy: { order: "asc" }, select: { id: true, order: true, title: true, instructions: true } },
         questions: { orderBy: { order: "asc" }, include: { choices: { orderBy: { order: "asc" } } } },
       },
     });
     const selected = new Map(attempt.answers.map((answer) => [answer.questionId, answer]));
-    const ordered = assessment.shuffleQuestions ? seededShuffle(assessment.questions, attempt.id) : assessment.questions;
-    const visible = attempt.status === "SUBMITTED" && resultsVisible(assessment);
+    // Shuffle within each section so sections stay in order.
+    const ordered = assessment.shuffleQuestions
+      ? assessment.sections.length
+        ? assessment.sections.flatMap((section) => seededShuffle(assessment.questions.filter((question) => question.sectionId === section.id), `${attempt.id}:${section.id}`)).concat(assessment.questions.filter((question) => !question.sectionId))
+        : seededShuffle(assessment.questions, attempt.id)
+      : assessment.questions;
+    const visible = attempt.status === "SUBMITTED" && !attempt.needsMarking && resultsVisible(assessment);
     const reveal = visible && assessment.showAnswers;
 
     return {
@@ -712,6 +933,7 @@ export const assessmentService = {
         durationMinutes: assessment.durationMinutes,
         passMark: assessment.passMark,
         closesAt: assessment.closesAt,
+        sections: assessment.sections,
       },
       result: visible
         ? {
@@ -720,21 +942,29 @@ export const assessmentService = {
             percent: percent(attempt.score ?? 0, attempt.maxScore),
             passed: assessment.passMark === null ? null : percent(attempt.score ?? 0, attempt.maxScore) >= assessment.passMark,
             correct: attempt.answers.filter((answer) => answer.isCorrect).length,
-            answered: attempt.answers.length,
+            answered: attempt.answers.filter((answer) => answer.choiceId || answer.textAnswer).length,
           }
         : null,
-      resultsMessage: attempt.status === "SUBMITTED" && !visible ? releaseMessage(assessment) : null,
+      resultsMessage:
+        attempt.status === "SUBMITTED" && !visible
+          ? attempt.needsMarking
+            ? "Your written answers are being marked by your lecturer. Your score appears once marking is done."
+            : releaseMessage(assessment)
+          : null,
       questions: ordered.map((question, index) => {
         const answer = selected.get(question.id);
         const choices = assessment.shuffleChoices ? seededShuffle(question.choices, `${attempt.id}:${question.id}`) : question.choices;
         return {
           id: question.id,
           number: index + 1,
+          sectionId: question.sectionId,
+          type: question.type,
           text: question.text,
           marks: question.marks,
           selectedChoiceId: answer?.choiceId ?? null,
-          choices: choices.map((choice) => ({ id: choice.id, text: choice.text, ...(reveal ? { isCorrect: choice.isCorrect } : {}) })),
-          ...(visible ? { marksAwarded: answer?.marksAwarded ?? 0, isCorrect: answer?.isCorrect ?? false } : {}),
+          textAnswer: answer?.textAnswer ?? null,
+          choices: question.type === "MCQ" ? choices.map((choice) => ({ id: choice.id, text: choice.text, ...(reveal ? { isCorrect: choice.isCorrect } : {}) })) : [],
+          ...(visible ? { marksAwarded: answer?.marksAwarded ?? 0, isCorrect: answer?.isCorrect ?? false, feedback: answer?.feedback ?? null } : {}),
           ...(reveal ? { explanation: question.explanation } : {}),
         };
       }),
@@ -742,7 +972,7 @@ export const assessmentService = {
   },
 
   /** Autosave: records the student's current choices. A null choice clears the answer. */
-  async saveAnswers(userId: string, attemptId: string, answers: { questionId: string; choiceId: string | null }[]) {
+  async saveAnswers(userId: string, attemptId: string, answers: AnswerInput[]) {
     const student = await requireStudentForUser(userId);
     const attempt = await requireOwnAttempt(student.id, attemptId);
     if (attempt.status !== "IN_PROGRESS") throw new AppError(409, "ATTEMPT_SUBMITTED", "This attempt has already been submitted");
@@ -751,17 +981,30 @@ export const assessmentService = {
       throw new AppError(409, "TIME_UP", "Time is up. Your answers were submitted automatically.");
     }
     if (answers.length) await writeAnswers(attempt.id, attempt.assessmentId, answers);
-    const answered = await prisma.assessmentAnswer.count({ where: { attemptId } });
+    const answered = await prisma.assessmentAnswer.count({ where: { attemptId, OR: [{ choiceId: { not: null } }, { textAnswer: { not: null } }] } });
     return { saved: answers.length, answered, savedAt: new Date() };
   },
 
-  async submitAttempt(userId: string, attemptId: string, answers: { questionId: string; choiceId: string | null }[]) {
+  async submitAttempt(userId: string, attemptId: string, answers: AnswerInput[]) {
     const student = await requireStudentForUser(userId);
     const attempt = await requireOwnAttempt(student.id, attemptId);
     if (attempt.status === "IN_PROGRESS") {
       const late = attempt.dueAt.getTime() + GRACE_MS < Date.now();
       if (!late && answers.length) await writeAnswers(attempt.id, attempt.assessmentId, answers);
-      await finalizeAttempt(attempt.id, late);
+      const done = await finalizeAttempt(attempt.id, late);
+      const paper = await prisma.assessment.findUnique({ where: { id: attempt.assessmentId }, include: listInclude });
+      if (done && paper) {
+        notifyLater(
+          { users: [userId] },
+          { title: "Attempt submitted", message: `Your attempt at the ${paperName(paper)} was submitted${late ? " automatically when time ran out" : ""}.`, entityType: "assessment-attempt", entityId: attempt.id, href: "/portal/student/quizzes-and-exams" },
+        );
+        if (done.needsMarking) {
+          notifyLater(
+            { ...authors(paper) },
+            { title: "Script to mark", message: `A student submitted the ${paperName(paper)}. Their written answers need marking.`, entityType: "assessment", entityId: paper.id, href: "/portal/lecturer/quizzes-and-exams" },
+          );
+        }
+      }
     }
     return this.getAttempt(userId, attemptId);
   },
@@ -791,27 +1034,33 @@ async function requireOwnAttempt(studentId: string, attemptId: string) {
   return attempt;
 }
 
-async function writeAnswers(attemptId: string, assessmentId: string, answers: { questionId: string; choiceId: string | null }[]) {
+async function writeAnswers(attemptId: string, assessmentId: string, answers: AnswerInput[]) {
   const questions = await prisma.assessmentQuestion.findMany({
     where: { assessmentId, id: { in: answers.map((row) => row.questionId) } },
-    select: { id: true, choices: { select: { id: true } } },
+    select: { id: true, type: true, choices: { select: { id: true } } },
   });
-  const valid = new Map(questions.map((question) => [question.id, new Set(question.choices.map((choice) => choice.id))]));
+  const valid = new Map(questions.map((question) => [question.id, { type: question.type, choices: new Set(question.choices.map((choice) => choice.id)) }]));
   for (const answer of answers) {
-    const choices = valid.get(answer.questionId);
-    if (!choices) throw new AppError(400, "INVALID_QUESTION", "One of the questions doesn't belong to this paper");
-    if (answer.choiceId && !choices.has(answer.choiceId)) throw new AppError(400, "INVALID_CHOICE", "One of the answers doesn't belong to its question");
+    const question = valid.get(answer.questionId);
+    if (!question) throw new AppError(400, "INVALID_QUESTION", "One of the questions doesn't belong to this paper");
+    if (question.type === "MCQ" && answer.choiceId && !question.choices.has(answer.choiceId)) {
+      throw new AppError(400, "INVALID_CHOICE", "One of the answers doesn't belong to its question");
+    }
   }
+  const now = new Date();
   await prisma.$transaction(
-    answers.map((answer) =>
-      answer.choiceId
-        ? prisma.assessmentAnswer.upsert({
-            where: { attemptId_questionId: { attemptId, questionId: answer.questionId } },
-            create: { attemptId, questionId: answer.questionId, choiceId: answer.choiceId },
-            update: { choiceId: answer.choiceId, answeredAt: new Date() },
-          })
-        : prisma.assessmentAnswer.deleteMany({ where: { attemptId, questionId: answer.questionId } }),
-    ),
+    answers.map((answer) => {
+      const written = valid.get(answer.questionId)!.type === "STRUCTURED";
+      const text = written ? (answer.text ?? "").trim() : "";
+      const value = written ? text || null : (answer.choiceId ?? null);
+      if (!value) return prisma.assessmentAnswer.deleteMany({ where: { attemptId, questionId: answer.questionId } });
+      const data = written ? { textAnswer: text, choiceId: null } : { choiceId: value, textAnswer: null };
+      return prisma.assessmentAnswer.upsert({
+        where: { attemptId_questionId: { attemptId, questionId: answer.questionId } },
+        create: { attemptId, questionId: answer.questionId, ...data },
+        update: { ...data, answeredAt: now },
+      });
+    }),
   );
 }
 
@@ -850,12 +1099,18 @@ function studentSummary(row: StudentRow, attempts: AttemptRow[]) {
       startedAt: attempt.startedAt,
       submittedAt: attempt.submittedAt,
       autoSubmitted: attempt.autoSubmitted,
-      percent: visible ? percent(attempt.score ?? 0, attempt.maxScore) : null,
+      percent: visible && !attempt.needsMarking ? percent(attempt.score ?? 0, attempt.maxScore) : null,
+      needsMarking: attempt.needsMarking,
     })),
-    resultsVisible: visible,
-    resultsMessage: submitted.length && !visible ? releaseMessage(row) : null,
+    resultsVisible: visible && !best?.needsMarking,
+    resultsMessage:
+      submitted.length && best?.needsMarking
+        ? "Your written answers are being marked by your lecturer."
+        : submitted.length && !visible
+          ? releaseMessage(row)
+          : null,
     best:
-      best && visible
+      best && visible && !best.needsMarking
         ? {
             attemptId: best.id,
             score: best.score,

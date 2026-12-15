@@ -11,14 +11,16 @@ import {
   createSchema,
   extendSchema,
   answerKeySchema,
+  attemptParamsSchema,
   idSchema,
+  markAttemptSchema,
   listSchema,
   noteSchema,
   requestChangesSchema,
   updateSchema,
 } from "./assessment.validation.js";
 
-/** Multiple-choice quizzes and exams. Lecturers author, the Head of Programs approves, students sit them. */
+/** Quizzes and exams (multiple choice and written answers, optionally in sections). Lecturers author, the Head of Programs approves, students sit them. */
 
 const AUTHORS = ["LECTURER", "HEAD_OF_PROGRAMS", "SYSTEM_ADMIN"] as const;
 const APPROVERS = ["HEAD_OF_PROGRAMS", "SYSTEM_ADMIN"] as const;
@@ -113,6 +115,16 @@ assessmentRouter.post("/:id/archive", authorize(...AUTHORS), validate(archiveSch
 assessmentRouter.get("/:id/results", authorize(...STAFF), validate(idSchema), async (req, res) => {
   const { params } = input<typeof idSchema>(res);
   sendSuccess(res, await assessmentService.results(actor(req), params.id));
+});
+
+// Marking written (structured) answers.
+assessmentRouter.get("/:id/scripts/:attemptId", authorize(...AUTHORS), validate(attemptParamsSchema), async (req, res) => {
+  const { params } = input<typeof attemptParamsSchema>(res);
+  sendSuccess(res, await assessmentService.getScript(actor(req), params.id, params.attemptId));
+});
+assessmentRouter.put("/:id/scripts/:attemptId/marks", authorize(...AUTHORS), validate(markAttemptSchema), async (req, res) => {
+  const { params, body } = input<typeof markAttemptSchema>(res);
+  sendSuccess(res, await assessmentService.markScript(actor(req), params.id, params.attemptId, body.marks));
 });
 
 // Students start (or resume) a sitting.

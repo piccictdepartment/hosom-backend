@@ -13,17 +13,32 @@ const choiceInput = z.object({
   isCorrect: z.boolean().default(false),
 });
 
-const questionInput = z
+export const questionTypeEnum = z.enum(["MCQ", "STRUCTURED"]);
+
+/** One question. MCQ needs 2–8 choices with exactly one correct; STRUCTURED is answered in writing. */
+export const questionInput = z
   .object({
+    type: questionTypeEnum.default("MCQ"),
+    /** Index into `sections` (0-based); omitted when the paper has no sections. */
+    section: z.number().int().min(0).max(19).optional().nullable(),
     text: z.string().trim().min(1, "Every question needs text").max(5000),
     marks: z.number().min(0.5, "A question is worth at least 0.5 marks").max(1000).multipleOf(0.5),
     explanation: optionalText(3000),
-    choices: z.array(choiceInput).min(2, "Give each question at least two choices").max(8, "Use at most eight choices"),
+    answerGuide: optionalText(10000),
+    choices: z.array(choiceInput).max(8, "Use at most eight choices").default([]),
   })
-  .refine((question) => question.choices.filter((choice) => choice.isCorrect).length === 1, {
-    message: "Mark exactly one correct answer for each question",
-    path: ["choices"],
+  .superRefine((question, ctx) => {
+    if (question.type !== "MCQ") return;
+    if (question.choices.length < 2) ctx.addIssue({ code: "custom", message: "Give each multiple-choice question at least two choices", path: ["choices"] });
+    if (question.choices.filter((choice) => choice.isCorrect).length !== 1) {
+      ctx.addIssue({ code: "custom", message: "Mark exactly one correct answer for each multiple-choice question", path: ["choices"] });
+    }
   });
+
+const sectionInput = z.object({
+  title: z.string().trim().min(1, "Give each section a title").max(160),
+  instructions: optionalText(3000),
+});
 
 export const assessmentInput = z
   .object({
@@ -40,9 +55,14 @@ export const assessmentInput = z
     shuffleChoices: z.boolean().default(false),
     resultsRelease: z.enum(["IMMEDIATE", "AFTER_CLOSE", "MANUAL"]).optional(),
     showAnswers: z.boolean().default(true),
+    sections: z.array(sectionInput).max(20).default([]),
     questions: z.array(questionInput).max(200).default([]),
   })
-  .refine((input) => input.closesAt > input.opensAt, { message: "The closing time must be after the opening time", path: ["closesAt"] });
+  .refine((input) => input.closesAt > input.opensAt, { message: "The closing time must be after the opening time", path: ["closesAt"] })
+  .refine((input) => input.questions.every((question) => question.section == null || question.section < input.sections.length), {
+    message: "A question points at a section that doesn't exist",
+    path: ["questions"],
+  });
 
 export type AssessmentInput = z.infer<typeof assessmentInput>;
 
@@ -77,8 +97,25 @@ export const answerKeySchema = z.object({
 });
 export const archiveSchema = z.object({ params: z.object({ id: uuid }), body: z.object({ archived: z.boolean().default(true) }) });
 
-const answerInput = z.object({ questionId: uuid, choiceId: uuid.nullable() });
+const answerInput = z.object({
+  questionId: uuid,
+  choiceId: uuid.nullable().optional(),
+  /** Written answer for a structured question. */
+  text: z.string().max(50_000).nullable().optional(),
+});
+export type AnswerInput = z.infer<typeof answerInput>;
 export const answersSchema = z.object({
   params: z.object({ id: uuid }),
   body: z.object({ answers: z.array(answerInput).max(200).default([]) }).default({ answers: [] }),
+});
+
+export const attemptParamsSchema = z.object({ params: z.object({ id: uuid, attemptId: uuid }) });
+export const markAttemptSchema = z.object({
+  params: z.object({ id: uuid, attemptId: uuid }),
+  body: z.object({
+    marks: z
+      .array(z.object({ questionId: uuid, marksAwarded: z.number().min(0).max(1000), feedback: optionalText(3000) }))
+      .min(1)
+      .max(200),
+  }),
 });

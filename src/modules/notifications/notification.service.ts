@@ -126,3 +126,79 @@ export const notificationService = {
   markAllNotificationsRead,
   getUnreadNotificationCount,
 };
+// ---------------------------------------------------------------------------
+// System-wide notification helpers
+// ---------------------------------------------------------------------------
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+export type NotifyTarget = {
+  /** Specific users. */
+  users?: (string | null | undefined)[];
+  /** Every active user holding one of these roles. */
+  roles?: Role[];
+  /** Students actively enrolled in these courses. */
+  courseStudents?: string[];
+  /** Lecturers assigned to these courses. */
+  courseLecturers?: string[];
+  /** Never notify these users (usually whoever performed the action). */
+  except?: (string | null | undefined)[];
+};
+
+/** User ids of students actively enrolled in a course. */
+export async function courseStudentUserIds(db: Db, courseIds: string[]) {
+  if (!courseIds.length) return [];
+  const rows = await db.enrollment.findMany({
+    where: { courseId: { in: courseIds }, status: "ACTIVE", student: { user: { isActive: true } } },
+    select: { student: { select: { userId: true } } },
+  });
+  return rows.map((row) => row.student.userId);
+}
+
+/** User ids of lecturers assigned to a course. */
+export async function courseLecturerUserIds(db: Db, courseIds: string[]) {
+  if (!courseIds.length) return [];
+  const rows = await db.courseLecturer.findMany({
+    where: { courseId: { in: courseIds } },
+    select: { lecturerId: true },
+  });
+  return rows.map((row) => row.lecturerId);
+}
+
+export async function resolveRecipients(db: Db, target: NotifyTarget) {
+  const ids = new Set<string>();
+  for (const id of target.users ?? []) if (id) ids.add(id);
+  if (target.roles?.length) {
+    const users = await db.user.findMany({ where: { role: { in: target.roles }, isActive: true }, select: { id: true } });
+    users.forEach((user) => ids.add(user.id));
+  }
+  if (target.courseStudents?.length) (await courseStudentUserIds(db, target.courseStudents)).forEach((id) => ids.add(id));
+  if (target.courseLecturers?.length) (await courseLecturerUserIds(db, target.courseLecturers)).forEach((id) => ids.add(id));
+  for (const id of target.except ?? []) if (id) ids.delete(id);
+  return [...ids];
+}
+
+/**
+ * Sends an in-app notification. Inside a transaction, pass `tx` so it commits with the change.
+ * Outside one, failures are logged and swallowed: a notification must never block the action itself.
+ */
+export async function notify(
+  db: Db,
+  target: NotifyTarget,
+  input: Omit<NotificationInput, "type"> & { type?: InAppNotificationType },
+) {
+  try {
+    const recipients = await resolveRecipients(db, target);
+    await notifyUsers(db as Prisma.TransactionClient, recipients, { type: "WORKFLOW", ...input });
+    return recipients.length;
+  } catch (error) {
+    if (db !== prisma) throw error;
+    console.error("[notifications] failed to send", input.title, error);
+    return 0;
+  }
+}
+
+/** Fire-and-forget variant for use after a change has been committed. */
+export function notifyLater(target: NotifyTarget, input: Parameters<typeof notify>[2]) {
+  void notify(prisma, target, input);
+}

@@ -28,6 +28,9 @@ import { liveClassRouter } from "../modules/live-classes/liveClass.routes.js";
 import { lecturerRouter } from "../modules/lecturers/lecturer.routes.js";
 import { academicPeriodRouter } from "../modules/academic-periods/academicPeriod.routes.js";
 import { academicYearRouter } from "../modules/academic-years/academicYear.routes.js";
+import { timetableRouter } from "../modules/timetable/timetable.routes.js";
+import { questionBankRouter } from "../modules/question-bank/questionBank.routes.js";
+import { gradingRouter } from "../modules/grading/grading.routes.js";
 import { learningRouter } from "../modules/learning/learning.routes.js";
 import { fileRouter } from "../modules/files/file.routes.js";
 import { assessmentRouter, attemptRouter } from "../modules/assessments/assessment.routes.js";
@@ -67,6 +70,9 @@ export const apiMounts = [
   ["/lecturers", lecturerRouter],
   ["/academic-periods", academicPeriodRouter],
   ["/academic-years", academicYearRouter],
+  ["/timetable", timetableRouter],
+  ["/question-bank", questionBankRouter],
+  ["/grading", gradingRouter],
   ["/learning", learningRouter],
   // Multiple-choice quizzes and exams, and students' sittings of them.
   ["/assessments", assessmentRouter],

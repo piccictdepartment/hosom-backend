@@ -2,6 +2,7 @@ import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { feeService } from "../payments/fee.service.js";
 import { notifyEnrolment } from "../../integrations/email/notifications.js";
+import { notifyLater } from "../notifications/notification.service.js";
 import type { EnrollmentStatus, Prisma, Role } from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type { createEnrollmentSchema, enrollPeriodSchema, listEnrollmentsSchema, updateEnrollmentSchema } from "./enrollment.validation.js";
@@ -57,6 +58,14 @@ export const enrollmentService = {
     if (existing) throw new AppError(409, "ALREADY_ENROLLED", "This student already has an enrolment record for the course in this academic period");
     const enrollment = await prisma.enrollment.create({ data: input, include: { student: { include: { user: { select: { firstName: true, surname: true, email: true } } } }, course: true, academicPeriod: true } });
     notifyEnrolment({ studentId: input.studentId, academicPeriodId: input.academicPeriodId });
+    notifyLater(
+      { users: [enrollment.student.userId] },
+      { title: "Enrolled in a course", message: `You are now enrolled in ${enrollment.course.code} ${enrollment.course.title}${enrollment.academicPeriod ? ` for ${enrollment.academicPeriod.name}` : ""}.`, entityType: "enrollment", entityId: enrollment.id, href: "/portal/student/my-courses" },
+    );
+    notifyLater(
+      { courseLecturers: [enrollment.courseId] },
+      { title: "New student in your course", message: `${enrollment.student.user.firstName} ${enrollment.student.user.surname} enrolled in ${enrollment.course.code} ${enrollment.course.title}.`, entityType: "enrollment", entityId: enrollment.id, href: "/portal/lecturer/enrolled-students" },
+    );
     return enrollment;
   },
   async enrollInPeriod(input: z.infer<typeof enrollPeriodSchema>["body"]) {
@@ -127,6 +136,21 @@ export const enrollmentService = {
 
     // Only confirm active enrolments; status changes such as withdrawal are not announced here.
     if (result.status === "ACTIVE") {
+      const added = result.courseEnrollments.filter((row) => uniqueCourseIds.includes(row.courseId));
+      notifyLater(
+        { users: [result.student.userId] },
+        {
+          title: "Enrolment confirmed",
+          message: `You are enrolled in ${result.program.name} for ${result.academicPeriod.name}${added.length ? ` with ${added.length} course${added.length === 1 ? "" : "s"}: ${added.map((row) => row.course.code).join(", ")}` : ""}.`,
+          entityType: "program-enrollment",
+          entityId: result.id,
+          href: "/portal/student/my-courses",
+        },
+      );
+      notifyLater(
+        { courseLecturers: uniqueCourseIds },
+        { title: "New student in your course", message: `${result.student.user.firstName} ${result.student.user.surname} was enrolled for ${result.academicPeriod.name}.`, entityType: "program-enrollment", entityId: result.id, href: "/portal/lecturer/enrolled-students" },
+      );
       notifyEnrolment({
         studentId: input.studentId,
         academicPeriodId: input.academicPeriodId,
@@ -138,6 +162,14 @@ export const enrollmentService = {
   },
   async update(id: string, status: EnrollmentStatus) {
     if (!(await prisma.enrollment.findUnique({ where: { id }, select: { id: true } }))) throw new AppError(404, "ENROLLMENT_NOT_FOUND", "Enrolment not found");
-    return prisma.enrollment.update({ where: { id }, data: { status, completedAt: status === "COMPLETED" ? new Date() : null }, include: { student: true, course: true } });
+    const updated = await prisma.enrollment.update({ where: { id }, data: { status, completedAt: status === "COMPLETED" ? new Date() : null }, include: { student: true, course: true } });
+    const label: Partial<Record<EnrollmentStatus, string>> = { COMPLETED: "marked as completed", DROPPED: "dropped", INACTIVE: "suspended", ACTIVE: "reactivated" };
+    if (label[status]) {
+      notifyLater(
+        { users: [updated.student.userId] },
+        { title: "Course enrolment updated", message: `Your enrolment in ${updated.course.code} ${updated.course.title} was ${label[status]}.`, entityType: "enrollment", entityId: id, href: "/portal/student/my-courses" },
+      );
+    }
+    return updated;
   },
 };

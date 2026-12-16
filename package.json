@@ -19,6 +19,7 @@
     "db:clean": "tsx -e \"import { prisma } from './src/config/database.ts'; Promise.all([prisma.student.deleteMany(), prisma.user.deleteMany()]).then(() => { console.log('Database cleared.'); process.exit(0); });\"",
     "db:sync": "prisma db push && prisma generate",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:programs-courses": "tsx prisma/seed-programs-courses.ts",
     "db:test:sync": "node scripts/sync-test-db.mjs"
   },
   "prisma": {

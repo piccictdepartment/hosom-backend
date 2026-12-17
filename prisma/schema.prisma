@@ -144,6 +144,7 @@ model Student {
   feeAccounts         StudentFeeAccount[]
   liveClassAttendance LiveClassAttendance[]
   materialProgress    MaterialProgress[]
+  videoWatchProgress  VideoWatchProgress[]
   assessmentAttempts  AssessmentAttempt[]
   feeStructures       FeeStructure[]
 
@@ -321,6 +322,8 @@ model LearningMaterial {
   pageCount        Int?               @map("page_count")
   allowDownload    Boolean            @default(true) @map("allow_download")
   approvedExternal Boolean            @default(false) @map("approved_external")
+  /// YouTube video ID when this lesson is hosted on YouTube instead of uploaded.
+  youtubeVideoId   String?            @map("youtube_video_id") @db.VarChar(20)
   publishedAt      DateTime?          @map("published_at")
   expiresAt        DateTime?          @map("expires_at")
   createdAt        DateTime           @default(now()) @map("created_at")
@@ -329,6 +332,7 @@ model LearningMaterial {
   createdBy        User               @relation(fields: [createdById], references: [id])
   unit             CourseUnit?        @relation(fields: [unitId], references: [id])
   progress         MaterialProgress[]
+  watchProgress    VideoWatchProgress[]
 
   @@index([courseId, status], map: "learning_materials_course_status_idx")
   @@index([unitId], map: "learning_materials_unit_idx")
@@ -1247,6 +1251,32 @@ model MaterialProgress {
   @@unique([materialId, studentId], map: "material_progress_unique")
   @@index([studentId], map: "material_progress_student_idx")
   @@map("material_progress")
+}
+
+/// Start-to-finish watch evidence for a YouTube lesson. Completion is written here,
+/// then mirrored onto MaterialProgress so course percentages stay unchanged.
+model VideoWatchProgress {
+  id                      String    @id @default(uuid()) @db.VarChar(36)
+  materialId              String    @map("material_id")
+  studentId               String    @map("student_id") @db.VarChar(36)
+  youtubeVideoId          String    @map("youtube_video_id") @db.VarChar(20)
+  durationSeconds         Int?      @map("duration_seconds")
+  lastPositionSeconds     Float     @default(0) @map("last_position_seconds")
+  furthestWatchedSeconds  Float     @default(0) @map("furthest_watched_seconds")
+  watchedSeconds          Int       @default(0) @map("watched_seconds")
+  percentWatched          Int       @default(0) @map("percent_watched")
+  watchedRanges           Json      @default("[]") @map("watched_ranges")
+  startedAt               DateTime  @default(now()) @map("started_at")
+  lastHeartbeatAt         DateTime? @map("last_heartbeat_at")
+  completedAt             DateTime? @map("completed_at")
+  updatedAt               DateTime  @updatedAt @map("updated_at")
+
+  material LearningMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  student  Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([materialId, studentId], map: "video_watch_progress_unique")
+  @@index([studentId], map: "video_watch_progress_student_idx")
+  @@map("video_watch_progress")
 }
 
 // ---------------------------------------------------------------------------

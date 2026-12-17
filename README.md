@@ -218,13 +218,17 @@ prisma/
 
 ## Testing & Quality
 
-`npm test` validates that `TEST_DATABASE_URL` points to a separate database ending in `_test`, synchronizes the Prisma schema to that disposable database, and runs the Phase 1 integration suite. The test sync uses `--accept-data-loss` only after the `_test` database guard passes.
+`npm test` runs the backend unit tests, validates that `TEST_DATABASE_URL` points to a separate database ending in `_test`, synchronizes the Prisma schema to that disposable database, and runs the integration suite, including YouTube lesson watch tracking. The test sync uses `--accept-data-loss` only after the `_test` database guard passes.
 
 - **Typecheck:** Verify complete TypeScript build:
   ```bash
   npm run typecheck
   ```
-- **Integration Tests:**
+- **Unit tests:**
+  ```bash
+  npm run test:unit
+  ```
+- **Unit and integration tests:**
   ```bash
   npm test
   ```

@@ -3,6 +3,13 @@ import { AppError } from "../../core/errors/AppError.js";
 import type { SubmissionStatus } from "../../generated/prisma/client.js";
 import { assertStudentEnrolled, requireStudentForUser } from "../../utils/courseAccess.js";
 import { livePhase } from "../live-classes/liveClass.service.js";
+import {
+  allowedWatchPosition,
+  applyHeartbeat,
+  parseWatchedRanges,
+  type HeartbeatInput,
+  type WatchState,
+} from "./videoWatch.js";
 
 const lecturerSelect = {
   isPrimary: true,
@@ -128,7 +135,7 @@ export const learningService = {
     const student = await assertStudentEnrolled(userId, courseId);
     const now = new Date();
 
-    const [course, enrollment, units, materials, progress, assignments, classes] = await Promise.all([
+    const [course, enrollment, units, materials, progress, watchRows, assignments, classes] = await Promise.all([
       prisma.course.findUnique({
         where: { id: courseId },
         select: {
@@ -166,12 +173,25 @@ export const learningService = {
           durationSeconds: true,
           pageCount: true,
           allowDownload: true,
+          youtubeVideoId: true,
           publishedAt: true,
           expiresAt: true,
           createdBy: { select: { firstName: true, surname: true } },
         },
       }),
       prisma.materialProgress.findMany({ where: { studentId: student.id, material: { courseId } }, select: { materialId: true, completedAt: true } }),
+      prisma.videoWatchProgress.findMany({
+        where: { studentId: student.id, material: { courseId } },
+        select: {
+          materialId: true,
+          durationSeconds: true,
+          lastPositionSeconds: true,
+          furthestWatchedSeconds: true,
+          watchedSeconds: true,
+          percentWatched: true,
+          completedAt: true,
+        },
+      }),
       prisma.assignment.findMany({
         where: { courseId, status: { in: ["PUBLISHED", "CLOSED"] } },
         orderBy: { deadline: "asc" },
@@ -217,7 +237,24 @@ export const learningService = {
     if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
 
     const done = new Map(progress.map((row) => [row.materialId, row.completedAt]));
-    const withProgress = materials.map((item) => ({ ...item, completedAt: done.get(item.id) ?? null }));
+    const watches = new Map(watchRows.map((row) => [row.materialId, row]));
+    const withProgress = materials.map((item) => {
+      const watch = watches.get(item.id);
+      return {
+        ...item,
+        completedAt: done.get(item.id) ?? null,
+        watch: item.youtubeVideoId
+          ? {
+              durationSeconds: watch?.durationSeconds ?? item.durationSeconds,
+              lastPositionSeconds: watch?.lastPositionSeconds ?? 0,
+              furthestWatchedSeconds: watch?.furthestWatchedSeconds ?? 0,
+              watchedSeconds: watch?.watchedSeconds ?? 0,
+              percentWatched: watch?.percentWatched ?? 0,
+              completedAt: watch?.completedAt ?? done.get(item.id) ?? null,
+            }
+          : null,
+      };
+    });
     const unitIds = new Set(units.map((unit) => unit.id));
 
     const assignmentRows = assignments.map(({ submissions, ...item }) => {
@@ -251,9 +288,16 @@ export const learningService = {
   async setMaterialComplete(userId: string, materialId: string, complete: boolean) {
     const material = await prisma.learningMaterial.findUnique({
       where: { id: materialId },
-      select: { id: true, courseId: true, status: true, expiresAt: true },
+      select: { id: true, courseId: true, status: true, expiresAt: true, youtubeVideoId: true },
     });
     if (!material || material.status !== "PUBLISHED") throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
+    if (material.youtubeVideoId) {
+      throw new AppError(
+        400,
+        "VIDEO_WATCH_REQUIRED",
+        "Watch this YouTube lesson from start to finish in the learning space. Completion is recorded automatically.",
+      );
+    }
     const student = await assertStudentEnrolled(userId, material.courseId);
     if (complete) {
       return prisma.materialProgress.upsert({
@@ -264,5 +308,102 @@ export const learningService = {
     }
     await prisma.materialProgress.deleteMany({ where: { materialId, studentId: student.id } });
     return null;
+  },
+
+  async recordWatchHeartbeat(userId: string, materialId: string, input: HeartbeatInput) {
+    const material = await prisma.learningMaterial.findUnique({
+      where: { id: materialId },
+      select: {
+        id: true,
+        courseId: true,
+        status: true,
+        expiresAt: true,
+        youtubeVideoId: true,
+        durationSeconds: true,
+      },
+    });
+    if (!material || material.status !== "PUBLISHED") {
+      throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
+    }
+    if (material.expiresAt && material.expiresAt <= new Date()) {
+      throw new AppError(403, "MATERIAL_EXPIRED", "This recorded learning material has expired");
+    }
+    if (!material.youtubeVideoId) {
+      throw new AppError(400, "NOT_A_YOUTUBE_LESSON", "Watch progress is recorded only for YouTube lessons");
+    }
+
+    const student = await assertStudentEnrolled(userId, material.courseId);
+    const existing = await prisma.videoWatchProgress.findUnique({
+      where: { materialId_studentId: { materialId, studentId: student.id } },
+    });
+
+    const current: WatchState = {
+      durationSeconds: existing?.durationSeconds ?? material.durationSeconds,
+      lastPositionSeconds: existing?.lastPositionSeconds ?? 0,
+      furthestWatchedSeconds: existing?.furthestWatchedSeconds ?? 0,
+      watchedSeconds: existing?.watchedSeconds ?? 0,
+      percentWatched: existing?.percentWatched ?? 0,
+      watchedRanges: parseWatchedRanges(existing?.watchedRanges),
+      lastHeartbeatAt: existing?.lastHeartbeatAt ?? null,
+      completedAt: existing?.completedAt ?? null,
+    };
+
+    const result = applyHeartbeat(current, input);
+    const saved = await prisma.videoWatchProgress.upsert({
+      where: { materialId_studentId: { materialId, studentId: student.id } },
+      create: {
+        materialId,
+        studentId: student.id,
+        youtubeVideoId: material.youtubeVideoId,
+        durationSeconds: result.state.durationSeconds,
+        lastPositionSeconds: result.state.lastPositionSeconds,
+        furthestWatchedSeconds: result.state.furthestWatchedSeconds,
+        watchedSeconds: result.state.watchedSeconds,
+        percentWatched: result.state.percentWatched,
+        watchedRanges: result.state.watchedRanges,
+        lastHeartbeatAt: result.state.lastHeartbeatAt,
+        completedAt: result.state.completedAt,
+      },
+      update: {
+        durationSeconds: result.state.durationSeconds,
+        lastPositionSeconds: result.state.lastPositionSeconds,
+        furthestWatchedSeconds: result.state.furthestWatchedSeconds,
+        watchedSeconds: result.state.watchedSeconds,
+        percentWatched: result.state.percentWatched,
+        watchedRanges: result.state.watchedRanges,
+        lastHeartbeatAt: result.state.lastHeartbeatAt,
+        completedAt: result.state.completedAt,
+      },
+    });
+
+    if (result.state.durationSeconds && material.durationSeconds !== result.state.durationSeconds) {
+      await prisma.learningMaterial.update({
+        where: { id: material.id },
+        data: { durationSeconds: result.state.durationSeconds },
+      });
+    }
+
+    if (saved.completedAt) {
+      await prisma.materialProgress.upsert({
+        where: { materialId_studentId: { materialId, studentId: student.id } },
+        create: { materialId, studentId: student.id, completedAt: saved.completedAt },
+        update: {},
+      });
+    }
+
+    return {
+      materialId,
+      youtubeVideoId: material.youtubeVideoId,
+      durationSeconds: saved.durationSeconds,
+      lastPositionSeconds: saved.lastPositionSeconds,
+      furthestWatchedSeconds: saved.furthestWatchedSeconds,
+      allowedPositionSeconds: allowedWatchPosition(saved),
+      watchedSeconds: saved.watchedSeconds,
+      percentWatched: saved.percentWatched,
+      completed: Boolean(saved.completedAt),
+      completedAt: saved.completedAt,
+      jumpRejected: result.jumpRejected,
+      rateRejected: result.rateRejected,
+    };
   },
 };

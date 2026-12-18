@@ -18,6 +18,7 @@ import type {
 } from "./material.types.js";
 import { storageService } from "../../integrations/storage/storage.service.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { looksLikeYouTubeUrl, parseYouTubeVideoId, youtubeWatchUrl } from "../../utils/youtube.js";
 
 const MATERIAL_KIND: Partial<Record<MaterialType, string>> = {
   LESSON: "lesson",
@@ -48,12 +49,37 @@ async function announceMaterial(material: { id: string; title: string; type: Mat
   );
 }
 
+function resolveYouTubeLesson(
+  url: string | null | undefined,
+  type: MaterialType,
+): { youtubeVideoId: string | null; url: string | null; type: MaterialType } {
+  const videoId = parseYouTubeVideoId(url);
+  if (looksLikeYouTubeUrl(url) && !videoId) {
+    throw new AppError(400, "INVALID_YOUTUBE_URL", "Paste a full YouTube lesson link that includes the video ID");
+  }
+  if (type === "VIDEO_LECTURE" && url && !videoId) {
+    throw new AppError(
+      400,
+      "YOUTUBE_URL_REQUIRED",
+      "Video lectures are hosted on YouTube. Paste a YouTube lesson link instead of uploading or linking another video.",
+    );
+  }
+  if (!videoId) return { youtubeVideoId: null as string | null, url: url ?? null, type };
+  return {
+    youtubeVideoId: videoId,
+    url: youtubeWatchUrl(videoId),
+    type: type === "RECORDED_CLASS" ? type : "VIDEO_LECTURE",
+  };
+}
+
 function assertPublishable(material: {
   type: MaterialType;
   body: string | null;
   url: string | null;
   fileName: string | null;
   storageKey: string | null;
+  mimeType?: string | null;
+  youtubeVideoId?: string | null;
   approvedExternal: boolean;
 }) {
   const hasContent = Boolean(
@@ -66,13 +92,25 @@ function assertPublishable(material: {
       "Add lesson text, file metadata, or a resource URL before publishing",
     );
   }
-  if (material.type === "ONLINE_RESOURCE" && !material.approvedExternal) {
+  const youtubeLesson = Boolean(material.youtubeVideoId) || material.type === "VIDEO_LECTURE";
+  if (youtubeLesson && !material.youtubeVideoId && !material.mimeType?.startsWith("video/")) {
+    throw new AppError(
+      400,
+      "YOUTUBE_URL_REQUIRED",
+      "Publish video lectures with a YouTube lesson link. Uploaded lecture videos are not used.",
+    );
+  }
+  if ((material.type === "ONLINE_RESOURCE" || Boolean(material.youtubeVideoId)) && !material.approvedExternal) {
     throw new AppError(
       400,
       "EXTERNAL_APPROVAL_REQUIRED",
       "Confirm external resource review before publishing",
     );
   }
+}
+
+function isUploadedVideo(mimeType: string | null | undefined, fileName: string | null | undefined) {
+  return Boolean(mimeType?.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(fileName ?? ""));
 }
 
 export const materialService = {
@@ -87,16 +125,19 @@ export const materialService = {
       }
     }
 
-    const materialType = input.type ?? "LECTURE_NOTES";
+    const resolved = resolveYouTubeLesson(input.url, input.type ?? "LECTURE_NOTES");
+    const materialType = resolved.type;
     const status = input.status ?? "DRAFT";
 
     if (status === "PUBLISHED") {
       assertPublishable({
         type: materialType,
         body: input.body ?? null,
-        url: input.url ?? null,
+        url: resolved.url,
         fileName: input.fileName ?? null,
         storageKey: input.storageKey ?? null,
+        mimeType: input.mimeType ?? null,
+        youtubeVideoId: resolved.youtubeVideoId,
         approvedExternal: input.approvedExternal ?? false,
       });
     }
@@ -117,13 +158,14 @@ export const materialService = {
       type: materialType,
       status,
       order: input.order ?? 1,
-      url: input.url ?? null,
+      url: resolved.url,
       fileName: input.fileName ?? null,
       mimeType: input.mimeType ?? null,
       fileSize: input.fileSize ?? null,
       storageKey: input.storageKey ?? null,
-      allowDownload: input.allowDownload ?? true,
+      allowDownload: resolved.youtubeVideoId ? false : (input.allowDownload ?? true),
       approvedExternal: input.approvedExternal ?? false,
+      youtubeVideoId: resolved.youtubeVideoId,
       publishedAt: status === "PUBLISHED" ? new Date() : null,
       expiresAt,
     });
@@ -232,16 +274,20 @@ export const materialService = {
       }
     }
 
-    const nextType = input.type ?? existing.type;
+    const nextUrl = input.url !== undefined ? input.url : existing.url;
+    const resolved = resolveYouTubeLesson(nextUrl, input.type ?? existing.type);
+    const nextType = resolved.type;
     const nextStatus = input.status ?? existing.status;
 
     if (nextStatus === "PUBLISHED") {
       assertPublishable({
         type: nextType,
         body: input.body !== undefined ? input.body : existing.body,
-        url: input.url !== undefined ? input.url : existing.url,
+        url: resolved.url,
         fileName: input.fileName !== undefined ? input.fileName : existing.fileName,
         storageKey: input.storageKey !== undefined ? input.storageKey : existing.storageKey,
+        mimeType: input.mimeType !== undefined ? input.mimeType : existing.mimeType,
+        youtubeVideoId: resolved.youtubeVideoId ?? (input.url === undefined ? existing.youtubeVideoId : null),
         approvedExternal:
           input.approvedExternal !== undefined ? input.approvedExternal : existing.approvedExternal,
       });
@@ -249,14 +295,26 @@ export const materialService = {
 
     const publishedAt =
       nextStatus === "PUBLISHED" && !existing.publishedAt ? new Date() : existing.publishedAt;
+    const youtubeVideoId =
+      input.url !== undefined ? resolved.youtubeVideoId : (resolved.youtubeVideoId ?? existing.youtubeVideoId);
+    const videoChanged = youtubeVideoId !== existing.youtubeVideoId;
 
     const updated = await materialRepository.update(id, {
       ...input,
+      type: nextType,
+      url: input.url !== undefined ? resolved.url : existing.url,
+      youtubeVideoId,
+      ...(resolved.youtubeVideoId ? { allowDownload: false } : {}),
       ...(input.expiresAt !== undefined
         ? { expiresAt: input.expiresAt ? new Date(input.expiresAt) : null }
         : {}),
       publishedAt,
+      ...(videoChanged ? { durationSeconds: null } : {}),
     });
+    if (videoChanged) {
+      await prisma.videoWatchProgress.deleteMany({ where: { materialId: id } });
+      await prisma.materialProgress.deleteMany({ where: { materialId: id } });
+    }
     if (nextStatus === "PUBLISHED" && !existing.publishedAt) void announceMaterial(updated, userId);
     return updated;
   },
@@ -272,6 +330,13 @@ export const materialService = {
       throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
+    if (isUploadedVideo(metadata.mimeType, metadata.fileName)) {
+      throw new AppError(
+        400,
+        "YOUTUBE_HOSTING_REQUIRED",
+        "Lecture videos are hosted on YouTube to avoid storage costs. Paste a YouTube lesson link instead of uploading the video file.",
+      );
+    }
 
     const updated = await materialRepository.update(id, {
       fileName: metadata.fileName,

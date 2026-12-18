@@ -11,6 +11,17 @@ import { studentYearRecord } from "./studentYearRecord.service.js";
 const myCoursesSchema = z.object({ query: z.object({ academicPeriodId: z.uuid().optional() }).strict() });
 const courseSchema = z.object({ params: z.object({ courseId: z.uuid() }) });
 const materialSchema = z.object({ params: z.object({ materialId: z.uuid() }) });
+const watchHeartbeatSchema = z.object({
+  params: z.object({ materialId: z.uuid() }),
+  body: z
+    .object({
+      currentTime: z.number().finite().min(0).max(24 * 60 * 60),
+      duration: z.number().finite().min(0).max(24 * 60 * 60).nullable().optional(),
+      state: z.enum(["UNSTARTED", "ENDED", "PLAYING", "PAUSED", "BUFFERING", "CUED"]),
+      playbackRate: z.number().finite().min(0.25).max(4).default(1),
+    })
+    .strict(),
+});
 
 const myCourses: RequestHandler = async (req, res) => {
   const { query } = res.locals.validated as z.infer<typeof myCoursesSchema>;
@@ -44,6 +55,19 @@ const uncomplete: RequestHandler = async (req, res) => {
   res.status(204).end();
 };
 
+const watchHeartbeat: RequestHandler = async (req, res) => {
+  const { params, body } = res.locals.validated as z.infer<typeof watchHeartbeatSchema>;
+  sendSuccess(
+    res,
+    await learningService.recordWatchHeartbeat(req.user!.id, params.materialId, {
+      currentTime: body.currentTime,
+      duration: body.duration ?? null,
+      state: body.state,
+      playbackRate: body.playbackRate,
+    }),
+  );
+};
+
 /** Student learning experience: /api/learning */
 export const learningRouter = Router();
 learningRouter.use(authenticate, authorize("STUDENT"));
@@ -53,3 +77,4 @@ learningRouter.get("/academic-years/record", validate(yearRecordSchema), yearRec
 learningRouter.get("/courses/:courseId", validate(courseSchema), workspace);
 learningRouter.post("/materials/:materialId/complete", validate(materialSchema), complete);
 learningRouter.delete("/materials/:materialId/complete", validate(materialSchema), uncomplete);
+learningRouter.post("/materials/:materialId/watch-progress", validate(watchHeartbeatSchema), watchHeartbeat);

@@ -2,6 +2,7 @@ import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { LiveClassStatus, Prisma, Role } from "../../generated/prisma/client.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { parseYouTubeVideoId, youtubeWatchUrl } from "../../utils/youtube.js";
 
 function classWhen(date: Date) {
   return date.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -241,6 +242,7 @@ export const liveClassService = {
           select: { id: true },
         });
         if (!already) {
+          const youtubeVideoId = parseYouTubeVideoId(recordingUrl);
           await tx.learningMaterial.create({
             data: {
               courseId: row.courseId,
@@ -249,7 +251,8 @@ export const liveClassService = {
               description: `Recorded live class from ${row.startsAt.toISOString().slice(0, 10)}.`,
               type: "RECORDED_CLASS",
               status: "PUBLISHED",
-              url: recordingUrl,
+              url: youtubeVideoId ? youtubeWatchUrl(youtubeVideoId) : recordingUrl,
+              youtubeVideoId,
               allowDownload: false,
               approvedExternal: true,
               publishedAt: new Date(),

@@ -66,7 +66,7 @@ npm run db:sync
 ```
 
 ### 4. Seed Initial Data (Optional, but Recommended)
-Populate test accounts for all roles and sample students:
+Populate staff test accounts:
 ```bash
 npm run db:seed
 ```
@@ -86,7 +86,7 @@ We provide convenient scripts in `package.json` to manage the database during de
 | Command | Description |
 | :--- | :--- |
 | **`npm run db:sync`** | Pushes schema changes directly to MySQL (`prisma db push`) and regenerates TypeScript client types. **Use this when modifying `schema.prisma`.** |
-| **`npm run db:seed`** | Executes [prisma/seed.ts](prisma/seed.ts) to populate all 10 role accounts and students with full bio-data. |
+| **`npm run db:seed`** | Executes [prisma/seed.ts](prisma/seed.ts) to populate staff test accounts. Lecturers and students are not seeded. |
 | **`npm run db:clean`** | Completely wipes all records from `User` and `Student` tables. |
 | **`npm run db:studio`** | Launches **Prisma Studio** at `http://localhost:5555` to view, filter, and edit records in a web UI spreadsheet. |
 | **`npm run db:generate`** | Regenerates Prisma TypeScript client types without modifying the database. |
@@ -132,17 +132,9 @@ When running `npm run db:seed`, the database is populated with these test users:
 | `HEAD_OF_HOSOM` | Grace Kalua | `headofhosom@hosom.edu` |
 | `FINANCE` | Peter Mwale | `finance@hosom.edu` |
 | `SECRETARIAT` | Mary Tembo | `secretariat@hosom.edu` |
-| `LECTURER` | Daniel Phiri | `lecturer1@hosom.edu` |
-| `LECTURER` | Esther Banda | `lecturer2@hosom.edu` |
 | `MEDIA` | Elliot Alderson | `ict@hosom.edu` |
 
-### Student Accounts
-
-| Student Number | Name | Email | Programme |
-| :--- | :--- | :--- | :--- |
-| `HOSOM/2026/001` | Thoko Banda | `thoko.banda@student.hosom.edu` | Diploma in Theology |
-| `HOSOM/2026/002` | Chisomo Phiri | `chisomo.phiri@student.hosom.edu` | Certificate in Ministry |
-| `HOSOM/2026/003` | Blessings Mbewe | `blessings.mbewe@student.hosom.edu` | Diploma in Theology |
+Lecturer and student accounts are not created by the seed. Add those through the application when they are needed.
 
 The demo seed uses `Password123!` for every account. This password is for disposable local testing only; change it immediately and never use seeded accounts in production.
 ---

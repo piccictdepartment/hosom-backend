@@ -4,6 +4,9 @@ import type { Prisma, Role } from "../../generated/prisma/client.js";
 import { recordAudit } from "../audit-logs/audit.service.js";
 import { feeService } from "../payments/fee.service.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { classTakesStudent, stampCourseAcademicPeriods } from "../../utils/coursePeriods.js";
+
+export { classTakesStudent };
 
 const YEAR_PAGES: Partial<Record<Role, string>> = {
   HEAD_OF_PROGRAMS: "/portal/head-of-programs/academic-years",
@@ -101,19 +104,6 @@ export function sameIntake(a: string | null | undefined, b: string | null | unde
   return Boolean(clean(a)) && clean(a) === clean(b);
 }
 
-/**
- * Who a class is for. A class placed in an intake takes only the students of that intake.
- * Older classes without an intake fall back to their year of study (students with no year recorded count as year 1).
- */
-export function classTakesStudent(
-  row: { yearIntake: { name: string } | null; yearOfStudy: number | null },
-  student: { intake: string | null; yearOfStudy: number | null },
-) {
-  if (row.yearIntake) return sameIntake(row.yearIntake.name, student.intake);
-  if (row.yearOfStudy === null) return true;
-  return (student.yearOfStudy ?? 1) === row.yearOfStudy;
-}
-
 // ------------------------------------------------------------------ lifecycle
 
 const lifecycleInclude = {
@@ -191,10 +181,8 @@ export async function syncEnrolments(yearId: string, onlyYearProgramId?: string)
     });
     if (!classes.length || !offered.program.isActive) continue;
 
-    // Keep each course pointing at the term it is taught in this year.
-    for (const row of classes) {
-      await prisma.course.updateMany({ where: { id: row.courseId, NOT: { academicPeriodId: row.termId } }, data: { academicPeriodId: row.termId } });
-    }
+    // Keep each course pointing at a semester it is taught in, including courses whose period is still empty.
+    await stampCourseAcademicPeriods(classes.map((row) => row.courseId));
 
     const students = await prisma.student.findMany({
       where: programmeStudentsWhere(offered.program),
@@ -216,16 +204,34 @@ export async function syncEnrolments(yearId: string, onlyYearProgramId?: string)
             create: { studentId: student.id, programId: offered.programId, academicPeriodId: termId, status: "ACTIVE" },
           });
           await feeService.assignFeesForProgramEnrollment(tx, { studentId: student.id, programId: offered.programId, academicPeriodId: termId });
-          const result = await tx.enrollment.createMany({
-            data: courseIds.map((courseId) => ({
-              studentId: student.id,
-              courseId,
-              academicPeriodId: termId,
-              programEnrollmentId: programEnrollment.id,
-            })),
-            skipDuplicates: true,
+          // A null period is a different unique key from the term, so fill those rows first
+          // instead of creating a second enrolment for the same course.
+          const existing = await tx.enrollment.findMany({
+            where: { studentId: student.id, courseId: { in: courseIds } },
+            select: { id: true, courseId: true, academicPeriodId: true },
           });
-          count += result.count;
+          const stamped = new Set(existing.filter((row) => row.academicPeriodId === termId).map((row) => row.courseId));
+          const blank = existing.filter((row) => row.academicPeriodId === null && !stamped.has(row.courseId));
+          if (blank.length) {
+            await tx.enrollment.updateMany({
+              where: { id: { in: blank.map((row) => row.id) } },
+              data: { academicPeriodId: termId, programEnrollmentId: programEnrollment.id },
+            });
+            for (const row of blank) stamped.add(row.courseId);
+          }
+          const missing = courseIds.filter((courseId) => !existing.some((row) => row.courseId === courseId));
+          const result = missing.length
+            ? await tx.enrollment.createMany({
+                data: missing.map((courseId) => ({
+                  studentId: student.id,
+                  courseId,
+                  academicPeriodId: termId,
+                  programEnrollmentId: programEnrollment.id,
+                })),
+                skipDuplicates: true,
+              })
+            : { count: 0 };
+          count += result.count + blank.length;
         }
         return count;
       });

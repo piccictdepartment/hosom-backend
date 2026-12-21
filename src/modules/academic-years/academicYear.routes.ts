@@ -23,6 +23,7 @@ import {
 } from "./academicYear.service.js";
 import { linkHopCatalogue } from "../hop-programs/catalogueLink.service.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { stampCourseAcademicPeriods } from "../../utils/coursePeriods.js";
 
 /**
  * Academic years (e.g. 2026/2027): their semesters (terms), the programmes offered, each programme's intakes,
@@ -733,6 +734,9 @@ const copyPrograms: RequestHandler = async (req, res) => {
       }
     }
   });
+  await stampCourseAcademicPeriods(
+    (await prisma.academicYearClass.findMany({ where: { academicYearId: target.id }, select: { courseId: true } })).map((row) => row.courseId),
+  );
   if (target.isActive) await syncEnrolments(target.id);
   sendSuccess(res, { year: await presentOne(target.id), copied: newProgrammes.length, intakesCopied, classesCopied });
 };
@@ -887,6 +891,7 @@ const copyIntakeCourses: RequestHandler = async (_req, res) => {
       })),
     });
   }
+  if (toCopy.length) await stampCourseAcademicPeriods(toCopy.map((row) => row.courseId));
   const enrolment = toCopy.length && year.isActive && assignment.status === "OFFERED" ? await syncEnrolments(year.id, assignment.id) : null;
   sendSuccess(res, { year: await presentOne(year.id), copied: toCopy.length, enrolment });
 };
@@ -978,6 +983,7 @@ const addClasses: RequestHandler = async (_req, res) => {
       notes: body.notes,
     })),
   });
+  await stampCourseAcademicPeriods(ids);
   // In a running year, the programme's students join the new classes immediately.
   const enrolment = year.isActive && assignment.status === "OFFERED" ? await syncEnrolments(year.id, assignment.id) : null;
   sendSuccess(res, { year: await presentOne(year.id), enrolment }, 201);
@@ -1009,6 +1015,7 @@ const updateClass: RequestHandler = async (_req, res) => {
     if (enrolled) throw new AppError(409, "CLASS_HAS_ENROLMENTS", "Students are already enrolled in this class, so its term cannot change");
   }
   await prisma.academicYearClass.update({ where: { id: item.id }, data: body });
+  await stampCourseAcademicPeriods([item.courseId]);
   if (year.isActive && assignment.status === "OFFERED") await syncEnrolments(year.id, assignment.id);
   sendSuccess(res, await presentOne(year.id));
 };
@@ -1020,6 +1027,7 @@ const removeClass: RequestHandler = async (_req, res) => {
   const { assignment, item } = findClass(year, params.classId);
   const dropped = year.startedAt ? await dropEnrolments([item], assignment.programId) : 0;
   await prisma.academicYearClass.delete({ where: { id: item.id } });
+  await stampCourseAcademicPeriods([item.courseId]);
   sendSuccess(res, await presentOne(year.id), 200, { droppedEnrolments: dropped });
 };
 

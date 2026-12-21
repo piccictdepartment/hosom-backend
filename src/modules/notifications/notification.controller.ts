@@ -4,6 +4,7 @@ import { AppError } from "../../core/errors/AppError.js";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
 import { notificationService } from "./notification.service.js";
 import type {
+  markNotificationsForPathsSchema,
   notificationIdSchema,
   notificationListSchema,
 } from "./notification.validation.js";
@@ -33,4 +34,20 @@ const unreadCount: RequestHandler = async (req, res) => {
   sendSuccess(res, { unreadCount: await notificationService.getUnreadNotificationCount(req.user!.id) });
 };
 
-export const notificationController = { list, markRead, markAllRead, unreadCount };
+const navBadges: RequestHandler = async (req, res) => {
+  sendSuccess(res, await notificationService.getUnreadNavBadges(req.user!.id));
+};
+
+const markReadForPaths: RequestHandler = async (req, res) => {
+  const { body } = res.locals.validated as z.infer<typeof markNotificationsForPathsSchema>;
+  sendSuccess(res, await notificationService.markNotificationsReadForPaths(req.user!.id, body.paths));
+};
+
+export const notificationController = {
+  list,
+  markRead,
+  markAllRead,
+  unreadCount,
+  navBadges,
+  markReadForPaths,
+};

@@ -22,8 +22,8 @@ Import `postman/HOSOM-HELMS-Phase1.postman_collection.json`. Create a Postman en
 | `adminEmail` | `sysadmin@hosom.edu` (local seed account) |
 | `adminPassword` | `Password123!` (local seed password only) |
 | `adminToken` | initially blank; login request saves it |
-| `lecturerEmail` | `lecturer1@hosom.edu` |
-| `lecturerPassword` | `Password123!` (local seed password only) |
+| `lecturerEmail` | create a lecturer account in the app, then use that email |
+| `lecturerPassword` | the password set for that lecturer account |
 | `lecturerToken` | initially blank; lecturer login saves it |
 | `studentToken` | initially blank; student registration saves it |
 | `studentId` | initially blank; student registration saves it |

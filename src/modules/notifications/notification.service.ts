@@ -120,11 +120,68 @@ export async function getUnreadNotificationCount(userId: string) {
   return prisma.inAppNotification.count({ where: { userId, readAt: null } });
 }
 
+function notificationPath(href: string) {
+  return href.split(/[?#]/)[0] || href;
+}
+
+/** Unread activity counts keyed by the notification destination path. */
+export async function getUnreadNavBadges(userId: string) {
+  const [rows, unreadCount] = await prisma.$transaction([
+    prisma.inAppNotification.findMany({
+      where: { userId, readAt: null, href: { not: null } },
+      select: { href: true },
+    }),
+    prisma.inAppNotification.count({ where: { userId, readAt: null } }),
+  ]);
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.href) continue;
+    const path = notificationPath(row.href);
+    if (!path.startsWith("/")) continue;
+    counts.set(path, (counts.get(path) ?? 0) + 1);
+  }
+  return {
+    unreadCount,
+    badges: [...counts.entries()]
+      .map(([href, count]) => ({ href, count }))
+      .sort((a, b) => a.href.localeCompare(b.href)),
+  };
+}
+
+/** Marks unread notifications for the given portal paths as read (exact path or nested under it). */
+export async function markNotificationsReadForPaths(userId: string, paths: string[]) {
+  const unique = [
+    ...new Set(
+      paths
+        .map((path) => notificationPath(path.trim()))
+        .filter((path) => path.startsWith("/")),
+    ),
+  ];
+  if (!unique.length) return { updated: 0 };
+
+  const result = await prisma.inAppNotification.updateMany({
+    where: {
+      userId,
+      readAt: null,
+      OR: unique.flatMap((path) => [
+        { href: path },
+        { href: { startsWith: `${path}?` } },
+        { href: { startsWith: `${path}#` } },
+        { href: { startsWith: `${path}/` } },
+      ]),
+    },
+    data: { readAt: new Date() },
+  });
+  return { updated: result.count };
+}
+
 export const notificationService = {
   listNotifications,
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
+  getUnreadNavBadges,
+  markNotificationsReadForPaths,
 };
 // ---------------------------------------------------------------------------
 // System-wide notification helpers

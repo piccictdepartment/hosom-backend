@@ -2,6 +2,7 @@ import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { SubmissionStatus } from "../../generated/prisma/client.js";
 import { assertStudentEnrolled, requireStudentForUser } from "../../utils/courseAccess.js";
+import { resolveEnrollmentPeriods } from "../../utils/coursePeriods.js";
 import { livePhase } from "../live-classes/liveClass.service.js";
 import {
   allowedWatchPosition,
@@ -47,9 +48,13 @@ export const learningService = {
   /** Every course the student is enrolled in, grouped-ready by academic period, with progress. */
   async myCourses(userId: string, academicPeriodId?: string) {
     const student = await requireStudentForUser(userId);
+    const profile = await prisma.student.findUnique({ where: { id: student.id }, select: { intake: true, yearOfStudy: true } });
     const now = new Date();
-    const enrollments = await prisma.enrollment.findMany({
-      where: { studentId: student.id, ...(academicPeriodId ? { academicPeriodId } : {}) },
+    const stored = await prisma.enrollment.findMany({
+      where: {
+        studentId: student.id,
+        ...(academicPeriodId ? { OR: [{ academicPeriodId }, { academicPeriodId: null }] } : {}),
+      },
       include: {
         academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true, isCurrent: true } },
         programEnrollment: { select: { id: true, status: true, program: { select: { id: true, code: true, name: true } } } },
@@ -68,6 +73,11 @@ export const learningService = {
       },
       orderBy: [{ enrolledAt: "desc" }],
     });
+    const resolved = await resolveEnrollmentPeriods(stored, {
+      intake: profile?.intake ?? null,
+      yearOfStudy: profile?.yearOfStudy ?? null,
+    });
+    const enrollments = academicPeriodId ? resolved.filter((row) => row.academicPeriod?.id === academicPeriodId) : resolved;
 
     const courseIds = enrollments.map((row) => row.courseId);
     const [materials, completed, assignments, submissions, classes] = await Promise.all([
@@ -145,13 +155,13 @@ export const learningService = {
           description: true,
           credits: true,
           program: { select: { id: true, code: true, name: true } },
-          academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true } },
+          academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true, isCurrent: true } },
           lecturers: { select: lecturerSelect },
         },
       }),
       prisma.enrollment.findFirst({
         where: { studentId: student.id, courseId, status: "ACTIVE" },
-        include: { academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true } } },
+        include: { academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true, isCurrent: true } } },
       }),
       prisma.courseUnit.findMany({ where: { courseId }, orderBy: { order: "asc" } }),
       prisma.learningMaterial.findMany({
@@ -273,10 +283,17 @@ export const learningService = {
 
     const submitted = assignmentRows.filter((row) => row.mySubmission && COUNTS_AS_SUBMITTED.includes(row.mySubmission.status)).length;
     const totalItems = materials.length + assignmentRows.length;
+    const profile = await prisma.student.findUnique({ where: { id: student.id }, select: { intake: true, yearOfStudy: true } });
+    const [resolvedEnrollment] = enrollment
+      ? await resolveEnrollmentPeriods([{ ...enrollment, courseId }], {
+          intake: profile?.intake ?? null,
+          yearOfStudy: profile?.yearOfStudy ?? null,
+        })
+      : [enrollment];
 
     return {
       course,
-      enrollment,
+      enrollment: resolvedEnrollment,
       progress: totalItems ? Math.round(((done.size + submitted) / totalItems) * 100) : 0,
       units: units.map((unit) => ({ ...unit, materials: withProgress.filter((item) => item.unitId === unit.id) })),
       generalMaterials: withProgress.filter((item) => !item.unitId || !unitIds.has(item.unitId)),

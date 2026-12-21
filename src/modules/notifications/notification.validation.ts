@@ -14,3 +14,11 @@ export const notificationListSchema = z.object({
 export const notificationIdSchema = z.object({
   params: z.object({ id: z.uuid() }),
 });
+
+export const markNotificationsForPathsSchema = z.object({
+  body: z
+    .object({
+      paths: z.array(z.string().trim().min(1).max(255)).min(1).max(50),
+    })
+    .strict(),
+});

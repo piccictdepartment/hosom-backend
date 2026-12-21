@@ -2,8 +2,17 @@ import { notifyLater } from "../notifications/notification.service.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma, Role } from "../../generated/prisma/client.js";
+import { courseInPeriodWhere, coursePlacementSelect, withCoursePeriods } from "../../utils/coursePeriods.js";
 import type { z } from "zod";
 import type { assignLecturerSchema, createCourseSchema, listCoursesSchema, updateCourseSchema } from "./course.validation.js";
+
+const courseInclude = {
+  program: true,
+  academicPeriod: true,
+  yearClasses: { select: coursePlacementSelect },
+  lecturers: { include: { lecturer: { select: { id: true, firstName: true, surname: true, email: true } } } },
+  _count: { select: { enrollments: true, materials: true, assignments: true } },
+} as const;
 
 /** Tells lecturers when they are given, or taken off, a course. */
 export async function notifyCourseAssignment(lecturerIds: string[], courseIds: string[], assigned: boolean) {
@@ -20,22 +29,23 @@ export async function notifyCourseAssignment(lecturerIds: string[], courseIds: s
 
 export const courseService = {
   async list(userId: string, role: Role, query: z.infer<typeof listCoursesSchema>["query"]) {
-    const where: Prisma.CourseWhereInput = {
-      ...(query.programId ? { programId: query.programId } : {}),
-      ...(query.academicPeriodId ? { academicPeriodId: query.academicPeriodId } : {}),
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.search ? { OR: [{ code: { contains: query.search } }, { title: { contains: query.search } }] } : {}),
-    };
-    if (query.mine === "true" || role === "LECTURER") where.lecturers = { some: { lecturerId: userId } };
+    const filters: Prisma.CourseWhereInput[] = [];
+    if (query.programId) filters.push({ programId: query.programId });
+    if (query.academicPeriodId) filters.push(courseInPeriodWhere(query.academicPeriodId));
+    if (query.status) filters.push({ status: query.status });
+    if (query.search) filters.push({ OR: [{ code: { contains: query.search } }, { title: { contains: query.search } }] });
+    if (query.mine === "true" || role === "LECTURER") filters.push({ lecturers: { some: { lecturerId: userId } } });
     if (role === "STUDENT") {
       const student = await prisma.student.findUnique({ where: { userId }, select: { id: true } });
       if (!student) throw new AppError(404, "STUDENT_NOT_FOUND", "Student profile not found");
-      where.enrollments = { some: { studentId: student.id, status: "ACTIVE" } };
+      filters.push({ enrollments: { some: { studentId: student.id, status: "ACTIVE" } } });
     }
-    return prisma.course.findMany({ where, include: { program: true, academicPeriod: true, lecturers: { include: { lecturer: { select: { id: true, firstName: true, surname: true, email: true } } } }, _count: { select: { enrollments: true, materials: true, assignments: true } } }, orderBy: { code: "asc" } });
+    const where: Prisma.CourseWhereInput = filters.length ? { AND: filters } : {};
+    const courses = await prisma.course.findMany({ where, include: courseInclude, orderBy: { code: "asc" } });
+    return courses.map((course) => withCoursePeriods(course));
   },
   async getById(userId: string, role: Role, id: string) {
-    const course = await prisma.course.findUnique({ where: { id }, include: { program: true, academicPeriod: true, lecturers: { include: { lecturer: { select: { id: true, firstName: true, surname: true, email: true } } } }, _count: { select: { enrollments: true, materials: true, assignments: true } } } });
+    const course = await prisma.course.findUnique({ where: { id }, include: courseInclude });
     if (!course) throw new AppError(404, "COURSE_NOT_FOUND", "Course not found");
     if (role === "STUDENT") {
       const student = await prisma.student.findUnique({ where: { userId }, select: { id: true } });
@@ -43,7 +53,7 @@ export const courseService = {
       if (enrollment?.status !== "ACTIVE") throw new AppError(403, "NOT_ENROLLED", "You are not enrolled in this course");
     }
     if (role === "LECTURER" && !course.lecturers.some((assignment) => assignment.lecturerId === userId)) throw new AppError(403, "COURSE_ACCESS_DENIED", "You are not assigned to this course");
-    return course;
+    return withCoursePeriods(course);
   },
   create(input: z.infer<typeof createCourseSchema>["body"]) { return prisma.course.create({ data: input }); },
   async update(id: string, input: z.infer<typeof updateCourseSchema>["body"]) {

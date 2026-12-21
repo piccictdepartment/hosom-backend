@@ -2,6 +2,7 @@ import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { LiveClassStatus, Prisma, Role } from "../../generated/prisma/client.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { defaultPeriodForCourse } from "../../utils/coursePeriods.js";
 import { parseYouTubeVideoId, youtubeWatchUrl } from "../../utils/youtube.js";
 
 function classWhen(date: Date) {
@@ -106,10 +107,7 @@ function phaseWhere(phase: LivePhase | undefined): Prisma.LiveClassWhereInput {
 }
 
 async function defaultAcademicPeriodId(courseId: string) {
-  const course = await prisma.course.findUnique({ where: { id: courseId }, select: { academicPeriodId: true } });
-  if (course?.academicPeriodId) return course.academicPeriodId;
-  const current = await prisma.academicPeriod.findFirst({ where: { isCurrent: true }, select: { id: true } });
-  return current?.id ?? null;
+  return defaultPeriodForCourse(courseId);
 }
 
 export const liveClassService = {

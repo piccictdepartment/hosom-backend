@@ -2,6 +2,7 @@ import { notifyCourseAssignment } from "../courses/course.service.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma, SubmissionStatus } from "../../generated/prisma/client.js";
+import { coursePlacementSelect, withCoursePeriods } from "../../utils/coursePeriods.js";
 import { livePhase } from "../live-classes/liveClass.service.js";
 import type { z } from "zod";
 import type { myStudentsSchema, mySubmissionsSchema, listLecturersSchema } from "./lecturer.validation.js";
@@ -30,7 +31,9 @@ const lecturerSelect = {
           credits: true,
           status: true,
           program: { select: { id: true, code: true, name: true } },
+          academicPeriodId: true,
           academicPeriod: { select: { id: true, name: true, academicYear: true, semester: true, isCurrent: true } },
+          yearClasses: { select: coursePlacementSelect },
           _count: { select: { enrollments: { where: { status: "ACTIVE" } }, materials: true, assignments: true } },
         },
       },
@@ -43,6 +46,19 @@ const PENDING_MARKING: SubmissionStatus[] = ["SUBMITTED", "AWAITING_MARKING", "C
 async function taughtCourseIds(lecturerId: string) {
   const rows = await prisma.courseLecturer.findMany({ where: { lecturerId }, select: { courseId: true } });
   return rows.map((row) => row.courseId);
+}
+
+function presentLecturer<T extends { taughtCourses: { course: Parameters<typeof withCoursePeriods>[0] & { credits: number; _count: { enrollments: number } } }[] }>(lecturer: T) {
+  const taughtCourses = lecturer.taughtCourses.map((row) => ({ ...row, course: withCoursePeriods(row.course) }));
+  return {
+    ...lecturer,
+    taughtCourses,
+    load: {
+      courses: taughtCourses.length,
+      credits: taughtCourses.reduce((sum, row) => sum + row.course.credits, 0),
+      students: taughtCourses.reduce((sum, row) => sum + row.course._count.enrollments, 0),
+    },
+  };
 }
 
 export const lecturerService = {
@@ -64,20 +80,13 @@ export const lecturerService = {
       select: lecturerSelect,
       orderBy: [{ surname: "asc" }, { firstName: "asc" }],
     });
-    return lecturers.map((lecturer) => ({
-      ...lecturer,
-      load: {
-        courses: lecturer.taughtCourses.length,
-        credits: lecturer.taughtCourses.reduce((sum, row) => sum + row.course.credits, 0),
-        students: lecturer.taughtCourses.reduce((sum, row) => sum + row.course._count.enrollments, 0),
-      },
-    }));
+    return lecturers.map((lecturer) => presentLecturer(lecturer));
   },
 
   async getById(id: string) {
     const lecturer = await prisma.user.findFirst({ where: { id, role: "LECTURER" }, select: lecturerSelect });
     if (!lecturer) throw new AppError(404, "LECTURER_NOT_FOUND", "Lecturer not found");
-    return lecturer;
+    return presentLecturer(lecturer);
   },
 
   /** Replaces the full set of course offerings assigned to a lecturer. */

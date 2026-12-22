@@ -8,6 +8,7 @@ import { authorize } from "../../middleware/authorize.js";
 import { validate } from "../../middleware/validate.js";
 import type { Prisma, Role } from "../../generated/prisma/client.js";
 import { assertCourseTeachingAccess, isAcademicOversightRole, requireCourse } from "../../utils/courseAccess.js";
+import { resolveAnswerLines } from "../assessments/answerLines.js";
 
 /**
  * Question bank: questions a course's lecturers write ahead of time and reuse when setting quizzes and exams.
@@ -27,6 +28,7 @@ const itemFields = z
     marks: z.number().min(0.5, "A question is worth at least 0.5 marks").max(1000).multipleOf(0.5),
     explanation: optionalText(3000),
     answerGuide: optionalText(10000),
+    answerLines: z.number().int().min(2).max(40).optional().nullable(),
     choices: z
       .array(z.object({ text: z.string().trim().min(1, "Every answer choice needs text").max(1000), isCorrect: z.boolean().default(false) }))
       .max(8, "Use at most eight choices")
@@ -75,6 +77,7 @@ function dataOf(input: ItemInput) {
     marks: input.marks,
     explanation: input.explanation,
     answerGuide: mcq ? null : input.answerGuide,
+    answerLines: resolveAnswerLines(input.type, input.marks, input.answerLines),
     choices: mcq ? input.choices.map((choice) => ({ text: choice.text, isCorrect: choice.isCorrect })) : [],
     topic: input.topic,
     difficulty: input.difficulty ?? null,
@@ -116,7 +119,10 @@ const list: RequestHandler = async (req, res) => {
     distinct: ["topic"],
     orderBy: { topic: "asc" },
   });
-  sendSuccess(res, { items, topics: topics.map((row) => row.topic!) });
+  sendSuccess(res, {
+    items: items.map((item) => ({ ...item, answerLines: resolveAnswerLines(item.type, item.marks, item.answerLines) })),
+    topics: topics.map((row) => row.topic!),
+  });
 };
 
 const create: RequestHandler = async (req, res) => {
@@ -125,7 +131,7 @@ const create: RequestHandler = async (req, res) => {
   await requireCourse(body.courseId);
   await assertCourseTeachingAccess(actor.id, actor.role, body.courseId);
   const item = await prisma.questionBankItem.create({ data: { ...dataOf(body), createdById: actor.id }, include });
-  sendSuccess(res, item, 201);
+  sendSuccess(res, { ...item, answerLines: resolveAnswerLines(item.type, item.marks, item.answerLines) }, 201);
 };
 
 /** Saves several questions at once (e.g. a whole paper). Questions already in that course's bank are skipped. */
@@ -155,7 +161,7 @@ const update: RequestHandler = async (req, res) => {
   await requireItem(actor, params.id);
   if (body.courseId) await assertCourseTeachingAccess(actor.id, actor.role, body.courseId);
   const item = await prisma.questionBankItem.update({ where: { id: params.id }, data: dataOf(body), include });
-  sendSuccess(res, item);
+  sendSuccess(res, { ...item, answerLines: resolveAnswerLines(item.type, item.marks, item.answerLines) });
 };
 
 const remove: RequestHandler = async (req, res) => {

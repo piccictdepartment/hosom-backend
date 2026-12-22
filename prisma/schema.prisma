@@ -189,6 +189,7 @@ model AcademicPeriod {
   academicYearId     String?             @map("academic_year_id")
   year               AcademicYear?       @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
   yearClasses        AcademicYearClass[]
+  gradingSchemes     GradingScheme[]
 
   @@index([academicYearId])
   @@map("academic_periods")
@@ -217,7 +218,7 @@ model Course {
   yearClasses      AcademicYearClass[]
   assessments      Assessment[]
   questionBank     QuestionBankItem[]
-  gradingScheme    GradingScheme?
+  gradingSchemes   GradingScheme[]
 
   @@index([programId, status], map: "courses_program_status_idx")
   @@index([academicPeriodId], map: "courses_academic_period_id_fkey")
@@ -1502,6 +1503,7 @@ model AcademicYear {
   classes     AcademicYearClass[]
   intakes     AcademicYearIntake[]
   timetable   TimetableSlot[]
+  gradingSchemes GradingScheme[]
 
   @@index([isActive, startDate])
   @@map("academic_years")
@@ -1692,6 +1694,8 @@ model AssessmentQuestion {
   explanation  String?            @db.Text
   /// Structured questions: the model answer / marking guide (staff only).
   answerGuide  String?            @map("answer_guide") @db.Text
+  /// Structured questions: how many answer lines to give the student (print and online).
+  answerLines  Int?               @map("answer_lines")
   assessment   Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   section      AssessmentSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
   choices      AssessmentChoice[]
@@ -2107,6 +2111,8 @@ model QuestionBankItem {
   marks       Float               @default(1)
   explanation String?             @db.Text
   answerGuide String?             @map("answer_guide") @db.Text
+  /// Structured questions: how many answer lines to give the student.
+  answerLines Int?                @map("answer_lines")
   /// MCQ choices: [{ text, isCorrect }].
   choices     Json?
   topic       String?             @db.VarChar(120)
@@ -2126,23 +2132,32 @@ model QuestionBankItem {
 // Grading: how assignments, quizzes and exams make up a course mark (out of 100)
 // ---------------------------------------------------------------------------
 
-/// The school default has no course; a course row overrides the default for that course.
+/// How assignments, quizzes and exams share a course mark.
+/// `scopeKey` is unique: "school", "year:<id>", "term:<id>", "course:<id>" or "year:<id>:course:<id>".
 model GradingScheme {
   id                String   @id @default(uuid())
-  courseId          String?  @unique @map("course_id")
+  scopeKey          String   @unique @map("scope_key") @db.VarChar(120)
+  academicYearId    String?  @map("academic_year_id")
+  termId            String?  @map("term_id")
+  courseId          String?  @map("course_id")
   assignmentsWeight Float    @map("assignments_weight")
   quizzesWeight     Float    @map("quizzes_weight")
   examsWeight       Float    @map("exams_weight")
   passMark          Float    @default(50) @map("pass_mark")
-  /// Letter grades: [{ grade, min, label }], highest first. Only used on the school default.
+  /// Letter grades: [{ grade, min, label }], highest first. Used on the school default and on a year's scheme.
   bands             Json?
   notes             String?  @db.Text
   updatedById       String?  @map("updated_by_id")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
-  course            Course?  @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  updatedBy         User?    @relation("GradingSchemeEditor", fields: [updatedById], references: [id], onDelete: SetNull)
+  academicYear      AcademicYear?    @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  term              AcademicPeriod?  @relation(fields: [termId], references: [id], onDelete: Cascade)
+  course            Course?          @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  updatedBy         User?            @relation("GradingSchemeEditor", fields: [updatedById], references: [id], onDelete: SetNull)
 
   @@index([updatedById])
+  @@index([academicYearId])
+  @@index([termId])
+  @@index([courseId])
   @@map("grading_schemes")
 }

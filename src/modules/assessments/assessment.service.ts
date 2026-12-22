@@ -8,6 +8,7 @@ import {
 } from "../../utils/courseAccess.js";
 import { recordAudit } from "../audit-logs/audit.service.js";
 import { notifyLater } from "../notifications/notification.service.js";
+import { resolveAnswerLines } from "./answerLines.js";
 
 type PaperRef = { id: string; kind: string; title: string; courseId: string; createdById: string; closesAt: Date; course: { code: string; title: string } | null };
 
@@ -145,6 +146,7 @@ type PaperContent = {
     marks: number;
     explanation: string | null;
     answerGuide?: string | null;
+    answerLines?: number | null;
     choices: { text: string; isCorrect: boolean }[];
   }[];
 };
@@ -177,6 +179,7 @@ async function writePaper(tx: Prisma.TransactionClient, assessmentId: string, co
         marks: question.marks,
         explanation: question.explanation ?? null,
         answerGuide: mcq ? null : (question.answerGuide ?? null),
+        answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines),
         choices: mcq
           ? { create: question.choices.map((choice, choiceIndex) => ({ order: choiceIndex + 1, text: choice.text, isCorrect: choice.isCorrect })) }
           : undefined,
@@ -199,6 +202,7 @@ function contentOf(paper: Prisma.AssessmentGetPayload<{ include: typeof fullIncl
       marks: question.marks,
       explanation: question.explanation,
       answerGuide: question.answerGuide,
+      answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines),
       choices: question.choices.map((choice) => ({ text: choice.text, isCorrect: choice.isCorrect })),
     })),
   };
@@ -359,7 +363,11 @@ export const assessmentService = {
     if (actor.role === "LECTURER") await assertCourseTeachingAccess(actor.id, actor.role, item.courseId);
     else await staffCourseFilter(actor);
     const [withStat] = await withStats([item]);
-    return { ...withStat!, questions: item.questions, sections: item.sections };
+    return {
+      ...withStat!,
+      questions: item.questions.map((question) => ({ ...question, answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines) })),
+      sections: item.sections,
+    };
   },
 
   async create(actor: Actor, input: AssessmentInput) {
@@ -763,6 +771,7 @@ export const assessmentService = {
           text: question.text,
           marks: question.marks,
           answerGuide: question.answerGuide,
+          answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines),
           choices: question.choices.map((choice) => ({ id: choice.id, text: choice.text, isCorrect: choice.isCorrect })),
           answer: answer
             ? {
@@ -961,6 +970,7 @@ export const assessmentService = {
           type: question.type,
           text: question.text,
           marks: question.marks,
+          answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines),
           selectedChoiceId: answer?.choiceId ?? null,
           textAnswer: answer?.textAnswer ?? null,
           choices: question.type === "MCQ" ? choices.map((choice) => ({ id: choice.id, text: choice.text, ...(reveal ? { isCorrect: choice.isCorrect } : {}) })) : [],

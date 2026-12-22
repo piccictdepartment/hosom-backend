@@ -25,6 +25,7 @@ export const questionInput = z
     marks: z.number().min(0.5, "A question is worth at least 0.5 marks").max(1000).multipleOf(0.5),
     explanation: optionalText(3000),
     answerGuide: optionalText(10000),
+    answerLines: z.number().int().min(2).max(40).optional().nullable(),
     choices: z.array(choiceInput).max(8, "Use at most eight choices").default([]),
   })
   .superRefine((question, ctx) => {

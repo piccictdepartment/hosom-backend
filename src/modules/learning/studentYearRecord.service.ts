@@ -2,6 +2,7 @@ import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { requireStudentForUser } from "../../utils/courseAccess.js";
 import { resultsVisible } from "../assessments/assessment.service.js";
+import { schemeFor, weightedFromPercents, type Scheme } from "../grading/grading.service.js";
 
 /**
  * Everything a student did in one academic year, term by term and course by course:
@@ -12,12 +13,12 @@ import { resultsVisible } from "../assessments/assessment.service.js";
  * always counts; work dated before the student joined the course is left out.
  */
 
-/** Indicative grade bands. Change here to match the school's official scale. */
+/** Fallback bands if a year has no saved scheme yet. Official bands come from the grading scheme. */
 export const GRADE_BANDS = [
-  { min: 75, grade: "A", label: "Distinction" },
-  { min: 65, grade: "B", label: "Credit" },
-  { min: 50, grade: "C", label: "Pass" },
-  { min: 40, grade: "D", label: "Marginal" },
+  { min: 80, grade: "A", label: "Distinction" },
+  { min: 70, grade: "B", label: "Very good" },
+  { min: 60, grade: "C", label: "Good" },
+  { min: 50, grade: "D", label: "Pass" },
   { min: 0, grade: "F", label: "Fail" },
 ] as const;
 export const PASS_MARK = 50;
@@ -26,9 +27,9 @@ const DAY = 86_400_000;
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const pct = (score: number, max: number) => (max > 0 ? round1((score / max) * 100) : 0);
 
-function band(percent: number | null) {
+function band(percent: number | null, bands: readonly { min: number; grade: string; label: string }[] = GRADE_BANDS) {
   if (percent === null) return null;
-  return GRADE_BANDS.find((item) => percent >= item.min) ?? GRADE_BANDS[GRADE_BANDS.length - 1];
+  return [...bands].sort((a, b) => b.min - a.min).find((item) => percent >= item.min) ?? bands[bands.length - 1];
 }
 
 /** A piece of coursework; `counts` items add `earned` out of `max` to the course result. */
@@ -110,6 +111,18 @@ export async function studentYearRecord(userId: string, key: string) {
     list.sort((a, b) => (a.start?.getTime() ?? 0) - (b.start?.getTime() ?? 0) || a.enrolledAt.getTime() - b.enrolledAt.getTime());
   }
   const joinedAt = new Map(all.map((row) => [row.id, row.academicPeriod?.startDate ?? row.enrolledAt]));
+  const schemes = new Map<string, Scheme>();
+  await Promise.all(
+    selected.map(async (row) => {
+      schemes.set(
+        row.id,
+        await schemeFor(row.courseId, { termId: row.academicPeriod?.id, academicYearId: row.academicPeriod?.year?.id ?? null }),
+      );
+    }),
+  );
+  const yearScheme = selected[0] ? schemes.get(selected[0].id) : null;
+  const yearBands = yearScheme?.bands ?? [...GRADE_BANDS];
+  const yearPassMark = yearScheme?.passMark ?? PASS_MARK;
 
   const [materials, assignments, assessments, liveClasses] = await Promise.all([
     prisma.learningMaterial.findMany({
@@ -327,16 +340,17 @@ export async function studentYearRecord(userId: string, key: string) {
 
   function courseRecord(row: (typeof selected)[number]) {
     const work = bucket(row.id);
-    const component = (items: Scored[]) => {
-      const counted = items.filter((item) => item.counts);
-      const max = counted.reduce((sum, item) => sum + item.max, 0);
-      return counted.length && max > 0
-        ? { percent: pct(counted.reduce((sum, item) => sum + item.earned, 0), max), count: counted.length }
-        : null;
-    };
+    const scheme = schemes.get(row.id)!;
+    const percents = (items: Scored[]) =>
+      items.filter((item) => item.counts).map((item) => (item.state === "MISSED" ? 0 : pct(item.earned, item.max)));
     const coursework = [...work.assignments, ...work.assessments];
     const graded = coursework.filter((item) => item.counts);
-    const percent = component(coursework)?.percent ?? null;
+    const weighted = weightedFromPercents(scheme, {
+      assignments: percents(work.assignments),
+      quizzes: percents(work.assessments.filter((item) => (item as { kind?: string }).kind === "QUIZ")),
+      exams: percents(work.assessments.filter((item) => (item as { kind?: string }).kind === "EXAM")),
+    });
+    const percent = weighted.percent;
     const held = work.liveClasses.filter((item) => item.status === "COMPLETED" && item.attendance !== "EXCUSED");
     const attended = held.filter((item) => item.attendance === "PRESENT" || item.attendance === "LATE").length;
     const pending =
@@ -345,7 +359,6 @@ export async function studentYearRecord(userId: string, key: string) {
     const outstanding =
       work.assignments.filter((item) => item.state === "OPEN" || item.state === "LATE_OPEN").length +
       work.assessments.filter((item) => item.state === "OPEN" || item.state === "UPCOMING").length;
-    const grade = band(percent);
     const finished = row.status === "COMPLETED" || (row.academicPeriod?.endDate ? row.academicPeriod.endDate < now : false);
     const lecturer = [...row.course.lecturers].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary))[0]?.lecturer ?? null;
     const strip = ({ counts: _counts, earned: _earned, max: _max, ...rest }: Scored) => rest;
@@ -360,14 +373,42 @@ export async function studentYearRecord(userId: string, key: string) {
       lecturer,
       result: {
         percent,
-        grade: grade?.grade ?? null,
-        gradeLabel: grade?.label ?? null,
-        outcome: percent === null ? (finished ? "NO_MARKS" : "IN_PROGRESS") : !finished || pending || outstanding ? "PROVISIONAL" : percent >= PASS_MARK ? "PASS" : "FAIL",
+        grade: weighted.grade,
+        gradeLabel: weighted.gradeLabel,
+        outcome:
+          percent === null
+            ? finished
+              ? "NO_MARKS"
+              : "IN_PROGRESS"
+            : !finished || pending || outstanding || !weighted.complete
+              ? "PROVISIONAL"
+              : percent >= scheme.passMark
+                ? "PASS"
+                : "FAIL",
         gradedItems: graded.length,
         pendingItems: pending,
         outstandingItems: outstanding,
-        assignments: component(work.assignments),
-        assessments: component(work.assessments),
+        complete: weighted.complete,
+        scheme: {
+          source: scheme.source,
+          assignmentsWeight: scheme.assignmentsWeight,
+          quizzesWeight: scheme.quizzesWeight,
+          examsWeight: scheme.examsWeight,
+          passMark: scheme.passMark,
+        },
+        assignments: weighted.assignments,
+        quizzes: weighted.quizzes,
+        exams: weighted.exams,
+        assessments:
+          weighted.quizzes || weighted.exams
+            ? {
+                percent:
+                  weighted.quizzes && weighted.exams
+                    ? round1(((weighted.quizzes.percent * weighted.quizzes.weight + weighted.exams.percent * weighted.exams.weight) / Math.max(weighted.quizzes.weight + weighted.exams.weight, 1)))
+                    : (weighted.quizzes ?? weighted.exams)!.percent,
+                count: (weighted.quizzes?.count ?? 0) + (weighted.exams?.count ?? 0),
+              }
+            : null,
         attendance: held.length ? { attended, held: held.length, rate: Math.round((attended / held.length) * 100) } : null,
         materials: {
           completed: work.materials.filter((item) => (item as { completedAt: Date | null }).completedAt).length,
@@ -408,7 +449,7 @@ export async function studentYearRecord(userId: string, key: string) {
     const assignmentsAll = flat("assignments");
     const assessmentsAll = flat("assessments");
     const classes = flat("liveClasses").filter((item) => item.status === "COMPLETED" && item.attendance !== "EXCUSED");
-    const grade = band(weighted);
+    const grade = band(weighted, yearBands);
     return {
       courses: courses.length,
       credits: courses.filter((item) => item.status !== "DROPPED").reduce((sum, item) => sum + item.course.credits, 0),
@@ -455,8 +496,8 @@ export async function studentYearRecord(userId: string, key: string) {
     name: first?.year?.name ?? first?.academicYear ?? "Not linked to a year",
     student: { studentNumber: student.studentNumber },
     generatedAt: now,
-    gradeBands: GRADE_BANDS,
-    passMark: PASS_MARK,
+    gradeBands: yearBands,
+    passMark: yearPassMark,
     summary: summarise(termList.flatMap((term) => term.courses)),
     terms: termList,
   };

@@ -11,7 +11,7 @@
     "build": "prisma generate && tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test:unit": "tsx --test tests/unit/youtube.watch.test.ts",
+    "test:unit": "tsx --test tests/unit/youtube.watch.test.ts tests/unit/course.periods.test.ts tests/unit/grading.weights.test.ts tests/unit/answer.lines.test.ts",
     "test": "prisma generate && npm run test:unit && node scripts/sync-test-db.mjs && tsx --test tests/integration/*.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

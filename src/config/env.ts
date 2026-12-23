@@ -19,6 +19,8 @@ const schema = z.object({
     .pipe(z.array(z.url())),
   BODY_LIMIT: z.string().regex(/^\d+(b|kb|mb)$/i).default("100kb"),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(2000),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(900_000),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   JWT_EXPIRES: z.string().default("7d"),
   SESSION_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60 * 1000),

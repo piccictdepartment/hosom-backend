@@ -56,6 +56,13 @@ export const assessmentInput = z
     shuffleChoices: z.boolean().default(false),
     resultsRelease: z.enum(["IMMEDIATE", "AFTER_CLOSE", "MANUAL"]).optional(),
     showAnswers: z.boolean().default(true),
+    securityMode: z.enum(["STANDARD", "EXTREME"]).optional(),
+    requireCamera: z.boolean().optional(),
+    requireFullscreen: z.boolean().optional(),
+    bindSession: z.boolean().optional(),
+    bindIp: z.boolean().optional(),
+    poolSize: z.number().int().min(1).max(200).optional().nullable(),
+    sequentialQuestions: z.boolean().optional(),
     sections: z.array(sectionInput).max(20).default([]),
     questions: z.array(questionInput).max(200).default([]),
   })
@@ -111,6 +118,26 @@ export const answersSchema = z.object({
 });
 
 export const attemptParamsSchema = z.object({ params: z.object({ id: uuid, attemptId: uuid }) });
+export const attemptIndexSchema = z.object({
+  params: z.object({ id: uuid }),
+  query: z.object({ index: z.coerce.number().int().min(0).max(199).optional() }),
+});
+export const navigateSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({ index: z.number().int().min(0).max(199) }),
+});
+export const eventSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({ type: z.string().trim().min(1).max(40), meta: z.record(z.string(), z.unknown()).optional() }),
+});
+export const snapshotSchema = z.object({
+  params: z.object({ id: uuid }),
+  query: z.object({ kind: z.enum(["identity", "periodic", "leave", "submit", "exit"]).default("periodic") }),
+});
+export const disqualifySchema = z.object({
+  params: z.object({ id: uuid, attemptId: uuid }),
+  body: z.object({ reason: optionalText(255) }).default({ reason: null }),
+});
 export const markAttemptSchema = z.object({
   params: z.object({ id: uuid, attemptId: uuid }),
   body: z.object({

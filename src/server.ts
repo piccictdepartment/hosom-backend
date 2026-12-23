@@ -4,8 +4,10 @@ import { prisma } from "./config/database.js";
 import { env } from "./config/env.js";
 import { startAcademicCalendarJob } from "./jobs/academic-calendar.job.js";
 import { startEmailJob } from "./jobs/email.job.js";
+import { attachProctoringSocket } from "./modules/assessments/proctoring.socket.js";
 
 const server = createServer(app);
+attachProctoringSocket(server);
 server.requestTimeout = 30000;
 server.headersTimeout = 15000;
 server.keepAliveTimeout = 5000;

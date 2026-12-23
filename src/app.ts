@@ -9,6 +9,7 @@ import { requestLogger } from "./middleware/requestLogger.js";
 import { requestContext } from "./core/context/requestContext.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 import { apiRouter } from "./routes/index.js";
+import { apiRateLimit } from "./middleware/rateLimit.js";
 
 export const app = express();
 
@@ -38,6 +39,6 @@ app.get("/ready", async (_req, res) => {
 
 app.use(express.json({ limit: env.BODY_LIMIT }));
 app.use(express.urlencoded({ extended: false, limit: env.BODY_LIMIT }));
-app.use("/api", apiRouter);
+app.use("/api", apiRateLimit, apiRouter);
 app.use(notFound);
 app.use(errorHandler);

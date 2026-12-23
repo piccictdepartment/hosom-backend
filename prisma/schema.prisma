@@ -1615,6 +1615,21 @@ enum ResultsRelease {
 enum AttemptStatus {
   IN_PROGRESS
   SUBMITTED
+  VOIDED
+}
+
+enum SecurityMode {
+  STANDARD
+  EXTREME
+}
+
+enum VoidReason {
+  EXIT
+  LEAVE
+  CAMERA
+  SESSION
+  IP
+  STAFF
 }
 
 /// MCQ: one correct choice, marked automatically. STRUCTURED: a written answer the lecturer marks.
@@ -1645,6 +1660,13 @@ model Assessment {
   shuffleChoices    Boolean              @default(false) @map("shuffle_choices")
   resultsRelease    ResultsRelease       @default(IMMEDIATE) @map("results_release")
   showAnswers       Boolean              @default(true) @map("show_answers")
+  securityMode      SecurityMode         @default(STANDARD) @map("security_mode")
+  requireCamera     Boolean              @default(false) @map("require_camera")
+  requireFullscreen Boolean              @default(false) @map("require_fullscreen")
+  bindSession       Boolean              @default(false) @map("bind_session")
+  bindIp            Boolean              @default(false) @map("bind_ip")
+  poolSize          Int?                 @map("pool_size")
+  sequentialQuestions Boolean            @default(false) @map("sequential_questions")
   resultsReleasedAt DateTime?            @map("results_released_at")
   totalMarks        Float                @default(0) @map("total_marks")
   status            AssessmentStatus     @default(DRAFT)
@@ -1700,6 +1722,7 @@ model AssessmentQuestion {
   section      AssessmentSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
   choices      AssessmentChoice[]
   answers      AssessmentAnswer[]
+  drawnOn      AssessmentAttemptQuestion[]
 
   @@index([assessmentId, order])
   @@index([sectionId])
@@ -1735,15 +1758,69 @@ model AssessmentAttempt {
   needsMarking  Boolean            @default(false) @map("needs_marking")
   markedAt      DateTime?          @map("marked_at")
   markedById    String?            @map("marked_by_id")
+  sessionId     String?            @map("session_id")
+  ipAddress     String?            @map("ip_address") @db.VarChar(64)
+  userAgent     String?            @map("user_agent") @db.VarChar(255)
+  lastHeartbeatAt DateTime?        @map("last_heartbeat_at")
+  currentIndex  Int                @default(0) @map("current_index")
+  leaveCount    Int                @default(0) @map("leave_count")
+  flagged       Boolean            @default(false)
+  flagReason    String?            @map("flag_reason") @db.VarChar(255)
+  identityStorageKey String?       @map("identity_storage_key") @db.VarChar(500)
+  voidedAt      DateTime?          @map("voided_at")
+  voidedById    String?            @map("voided_by_id")
+  voidReason    VoidReason?        @map("void_reason")
   createdAt     DateTime           @default(now()) @map("created_at")
   updatedAt     DateTime           @updatedAt @map("updated_at")
   assessment    Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   student       Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
   answers       AssessmentAnswer[]
+  drawnQuestions AssessmentAttemptQuestion[]
+  integrityEvents AssessmentIntegrityEvent[]
+  snapshots     AssessmentSnapshot[]
 
   @@unique([assessmentId, studentId, number])
   @@index([studentId, status])
+  @@index([sessionId])
   @@map("assessment_attempts")
+}
+
+model AssessmentAttemptQuestion {
+  id         String            @id @default(uuid())
+  attemptId  String            @map("attempt_id")
+  questionId String            @map("question_id")
+  order      Int
+  attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question   AssessmentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId, order])
+  @@map("assessment_attempt_questions")
+}
+
+model AssessmentIntegrityEvent {
+  id        String            @id @default(uuid())
+  attemptId String            @map("attempt_id")
+  type      String            @db.VarChar(40)
+  meta      Json?
+  createdAt DateTime          @default(now()) @map("created_at")
+  attempt   AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId, createdAt])
+  @@map("assessment_integrity_events")
+}
+
+model AssessmentSnapshot {
+  id         String            @id @default(uuid())
+  attemptId  String            @map("attempt_id")
+  storageKey String            @map("storage_key") @db.VarChar(500)
+  kind       String            @db.VarChar(20)
+  flags      Json?
+  createdAt  DateTime          @default(now()) @map("created_at")
+  attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId, createdAt])
+  @@map("assessment_snapshots")
 }
 
 model AssessmentAnswer {

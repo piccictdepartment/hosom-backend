@@ -9,6 +9,8 @@ import {
 import { recordAudit } from "../audit-logs/audit.service.js";
 import { notifyLater } from "../notifications/notification.service.js";
 import { resolveAnswerLines } from "./answerLines.js";
+import { sittingService, finalizeExpiredAttempts, unlockSitting, voidAttempt } from "./assessment.sitting.js";
+import type { SittingContext } from "./sittingContext.js";
 
 type PaperRef = { id: string; kind: string; title: string; courseId: string; createdById: string; closesAt: Date; course: { code: string; title: string } | null };
 
@@ -240,8 +242,35 @@ function normalise(input: AssessmentInput) {
     shuffleQuestions: input.shuffleQuestions,
     shuffleChoices: input.shuffleChoices,
     resultsRelease: input.resultsRelease ?? (exam ? "MANUAL" : "IMMEDIATE"),
-    showAnswers: input.showAnswers,
+    showAnswers: exam ? false : input.showAnswers,
+    securityMode: exam ? "EXTREME" : (input.securityMode ?? "STANDARD"),
+    requireCamera: true,
+    requireFullscreen: true,
+    bindSession: exam || input.securityMode === "EXTREME" ? true : Boolean(input.bindSession),
+    bindIp: exam || input.securityMode === "EXTREME" ? true : Boolean(input.bindIp),
+    poolSize: input.poolSize ?? null,
+    sequentialQuestions: exam || input.securityMode === "EXTREME" ? true : Boolean(input.sequentialQuestions),
   } as const;
+}
+
+function canSeeLiveKeys(actor: Actor) {
+  return actor.role === "LECTURER" || actor.role === "HEAD_OF_PROGRAMS" || actor.role === "SYSTEM_ADMIN" || actor.role === "HEAD_OF_HOSOM";
+}
+
+function stripLiveKeys<T extends { status: string; closesAt: Date; questions: { choices: { isCorrect: boolean }[]; answerGuide?: string | null; explanation?: string | null }[] }>(
+  actor: Actor,
+  paper: T,
+): T {
+  if (canSeeLiveKeys(actor) || paper.status !== "APPROVED" || paper.closesAt <= new Date()) return paper;
+  return {
+    ...paper,
+    questions: paper.questions.map((question) => ({
+      ...question,
+      answerGuide: null,
+      explanation: null,
+      choices: question.choices.map((choice) => ({ ...choice, isCorrect: false })),
+    })),
+  };
 }
 
 // ------------------------------------------------------
@@ -285,12 +314,7 @@ async function finalizeAttempt(attemptId: string, auto: boolean) {
 
 /** Submits any attempt whose timer has run out. Called lazily whenever attempts are read. */
 async function finalizeExpired(where: Prisma.AssessmentAttemptWhereInput) {
-  const expired = await prisma.assessmentAttempt.findMany({
-    where: { ...where, status: "IN_PROGRESS", dueAt: { lt: new Date(Date.now() - GRACE_MS) } },
-    select: { id: true },
-  });
-  for (const row of expired) await finalizeAttempt(row.id, true);
-  return expired.length;
+  return finalizeExpiredAttempts(where);
 }
 
 // ------------------------------------------------------
@@ -363,11 +387,11 @@ export const assessmentService = {
     if (actor.role === "LECTURER") await assertCourseTeachingAccess(actor.id, actor.role, item.courseId);
     else await staffCourseFilter(actor);
     const [withStat] = await withStats([item]);
-    return {
+    return stripLiveKeys(actor, {
       ...withStat!,
       questions: item.questions.map((question) => ({ ...question, answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines) })),
       sections: item.sections,
-    };
+    });
   },
 
   async create(actor: Actor, input: AssessmentInput) {
@@ -436,6 +460,13 @@ export const assessmentService = {
         shuffleChoices: current.shuffleChoices,
         resultsRelease: current.resultsRelease,
         showAnswers: current.showAnswers,
+        securityMode: current.securityMode,
+        requireCamera: true,
+        requireFullscreen: true,
+        bindSession: current.bindSession,
+        bindIp: current.bindIp,
+        poolSize: current.poolSize,
+        sequentialQuestions: current.sequentialQuestions,
         totalMarks: current.totalMarks,
       },
       select: { id: true },
@@ -533,6 +564,17 @@ export const assessmentService = {
       throw new AppError(400, "INVALID_DATES", "The new closing time must be in the future and after the opening time");
     }
     await prisma.assessment.update({ where: { id }, data: { closesAt } });
+    const running = await prisma.assessmentAttempt.findMany({
+      where: { assessmentId: id, status: "IN_PROGRESS" },
+      select: { id: true, startedAt: true, dueAt: true },
+    });
+    for (const attempt of running) {
+      const timerEnd = current.durationMinutes ? attempt.startedAt.getTime() + current.durationMinutes * 60_000 : closesAt.getTime();
+      const nextDue = new Date(Math.min(timerEnd, closesAt.getTime()));
+      if (nextDue.getTime() !== attempt.dueAt.getTime()) {
+        await prisma.assessmentAttempt.update({ where: { id: attempt.id }, data: { dueAt: nextDue } });
+      }
+    }
     audit(actor, "assessment.extend", id, `Moved the closing time of "${current.title}" to ${closesAt.toISOString()}`);
     notifyLater(
       { courseStudents: [current.courseId], except: [actor.id] },
@@ -655,26 +697,31 @@ export const assessmentService = {
     const roster = [...students.values()].map((student) => {
       const mine = attempts.filter((row) => row.studentId === student.id);
       const submitted = mine.filter((row) => row.status === "SUBMITTED");
+      const voided = mine.filter((row) => row.status === "VOIDED");
       const best = submitted.reduce<(typeof submitted)[number] | null>(
         (top, row) => (!top || (row.score ?? 0) > (top.score ?? 0) ? row : top),
         null,
       );
-      const bestPercent = best ? percent(best.score ?? 0, best.maxScore) : null;
+      const disqualified = !best && voided.length > 0 ? voided[voided.length - 1]! : null;
+      const scored = best ?? disqualified;
+      const bestPercent = scored ? percent(scored.score ?? 0, scored.maxScore) : null;
       return {
         student,
         attempts: mine.length,
         inProgress: mine.some((row) => row.status === "IN_PROGRESS"),
-        best: best
+        disqualified: Boolean(disqualified),
+        best: scored
           ? {
-              attemptId: best.id,
-              score: best.score,
-              maxScore: best.maxScore,
+              attemptId: scored.id,
+              score: scored.score,
+              maxScore: scored.maxScore,
               percent: bestPercent,
-              passed: item.passMark === null ? null : bestPercent! >= item.passMark,
-              submittedAt: best.submittedAt,
-              autoSubmitted: best.autoSubmitted,
-              needsMarking: best.needsMarking,
-              durationSeconds: best.submittedAt ? Math.round((best.submittedAt.getTime() - best.startedAt.getTime()) / 1000) : null,
+              passed: disqualified ? false : item.passMark === null ? null : bestPercent! >= item.passMark,
+              submittedAt: scored.submittedAt,
+              autoSubmitted: scored.autoSubmitted,
+              needsMarking: scored.needsMarking,
+              durationSeconds: scored.submittedAt ? Math.round((scored.submittedAt.getTime() - scored.startedAt.getTime()) / 1000) : null,
+              voided: Boolean(disqualified),
             }
           : null,
       };
@@ -702,7 +749,7 @@ export const assessmentService = {
         choices: question.choices.map((choice) => ({
           id: choice.id,
           text: choice.text,
-          isCorrect: choice.isCorrect,
+          isCorrect: canSeeLiveKeys(actor) || item.closesAt <= new Date() ? choice.isCorrect : false,
           picked: answers.filter((answer) => answer.choiceId === choice.id).length,
         })),
       };
@@ -836,8 +883,9 @@ export const assessmentService = {
 
   async listForStudent(userId: string, query: Pick<ListQuery, "kind" | "courseId">) {
     const student = await requireStudentForUser(userId);
+    if (student.status !== "ACTIVE") throw new AppError(403, "STUDENT_INACTIVE", "Your student record is not active");
     const enrolments = await prisma.enrollment.findMany({
-      where: { studentId: student.id, status: { in: ["ACTIVE", "COMPLETED"] } },
+      where: { studentId: student.id, status: "ACTIVE" },
       select: { courseId: true },
     });
     const courseIds = enrolments.map((row) => row.courseId);
@@ -860,163 +908,108 @@ export const assessmentService = {
 
   async getForStudent(userId: string, id: string) {
     const student = await requireStudentForUser(userId);
+    if (student.status !== "ACTIVE") throw new AppError(403, "STUDENT_INACTIVE", "Your student record is not active");
     const row = await requireStudentAssessment(student.id, id);
     await finalizeExpired({ studentId: student.id, assessmentId: id });
     const attempts = await prisma.assessmentAttempt.findMany({ where: { studentId: student.id, assessmentId: id }, orderBy: { number: "asc" } });
     return studentSummary(row, attempts);
   },
 
-  /** Starts a new attempt, or resumes the one already running. */
-  async startAttempt(userId: string, id: string) {
-    const student = await requireStudentForUser(userId);
-    const assessment = await requireStudentAssessment(student.id, id);
-    await finalizeExpired({ studentId: student.id, assessmentId: id });
-    const running = await prisma.assessmentAttempt.findFirst({ where: { studentId: student.id, assessmentId: id, status: "IN_PROGRESS" } });
-    if (running) return this.getAttempt(userId, running.id);
-
-    const phase = phaseOf(assessment);
-    if (phase === "UPCOMING") throw new AppError(409, "NOT_OPEN_YET", "This paper hasn't opened yet");
-    if (phase === "CLOSED") throw new AppError(409, "CLOSED", "This paper has closed");
-    const used = await prisma.assessmentAttempt.count({ where: { studentId: student.id, assessmentId: id } });
-    if (used >= assessment.maxAttempts) {
-      throw new AppError(409, "NO_ATTEMPTS_LEFT", assessment.maxAttempts === 1 ? "You have already sat this paper" : "You have used all your attempts");
-    }
-    const now = Date.now();
-    const timerEnd = assessment.durationMinutes ? now + assessment.durationMinutes * 60_000 : Infinity;
-    const attempt = await prisma.assessmentAttempt.create({
-      data: {
-        assessmentId: id,
-        studentId: student.id,
-        number: used + 1,
-        dueAt: new Date(Math.min(timerEnd, assessment.closesAt.getTime())),
-        maxScore: assessment.totalMarks,
-      },
-    });
-    return this.getAttempt(userId, attempt.id);
+  startAttempt(userId: string, id: string, ctx: SittingContext) {
+    return sittingService.startAttempt(userId, id, ctx);
   },
 
-  /** A running attempt (questions without answers), or a submitted one (marked, once results are released). */
-  async getAttempt(userId: string, attemptId: string) {
-    const student = await requireStudentForUser(userId);
-    let attempt = await requireOwnAttempt(student.id, attemptId);
-    if (attempt.status === "IN_PROGRESS" && attempt.dueAt.getTime() + GRACE_MS < Date.now()) {
-      await finalizeAttempt(attempt.id, true);
-      attempt = await requireOwnAttempt(student.id, attemptId);
+  getAttempt(userId: string, attemptId: string, ctx: SittingContext, index?: number) {
+    return sittingService.getAttempt(userId, attemptId, ctx, index);
+  },
+
+  saveAnswers(userId: string, attemptId: string, answers: AnswerInput[], ctx: SittingContext) {
+    return sittingService.saveAnswers(userId, attemptId, answers, ctx);
+  },
+
+  async submitAttempt(userId: string, attemptId: string, answers: AnswerInput[], ctx: SittingContext) {
+    const view = await sittingService.submitAttempt(userId, attemptId, answers, ctx);
+    const paper = await prisma.assessment.findUnique({ where: { id: view.assessment.id }, include: listInclude });
+    if (paper && view.attempt.status === "SUBMITTED") {
+      notifyLater(
+        { users: [userId] },
+        { title: "Attempt submitted", message: `Your attempt at the ${paperName(paper)} was submitted${view.attempt.autoSubmitted ? " automatically when time ran out" : ""}.`, entityType: "assessment-attempt", entityId: view.attempt.id, href: "/portal/student/quizzes-and-exams" },
+      );
     }
-    const assessment = await prisma.assessment.findUniqueOrThrow({
-      where: { id: attempt.assessmentId },
+    return view;
+  },
+
+  exitAttempt(userId: string, attemptId: string, ctx: SittingContext) {
+    return sittingService.exitAttempt(userId, attemptId, ctx);
+  },
+
+  heartbeat(userId: string, attemptId: string, ctx: SittingContext) {
+    return sittingService.heartbeat(userId, attemptId, ctx);
+  },
+
+  navigate(userId: string, attemptId: string, index: number, ctx: SittingContext) {
+    return sittingService.navigate(userId, attemptId, index, ctx);
+  },
+
+  recordEvent(userId: string, attemptId: string, type: string, meta: never, ctx: SittingContext) {
+    return sittingService.recordEvent(userId, attemptId, type, meta, ctx);
+  },
+
+  snapshot(userId: string, attemptId: string, file: Express.Multer.File, kind: string, ctx: SittingContext) {
+    return sittingService.saveSnapshot(userId, attemptId, file, kind, ctx);
+  },
+
+  async invigilate(actor: Actor, id: string) {
+    const paper = await requireAssessment(id);
+    await assertCanAuthor(actor, paper.courseId);
+    await finalizeExpired({ assessmentId: id });
+    const attempts = await prisma.assessmentAttempt.findMany({
+      where: { assessmentId: id, status: "IN_PROGRESS" },
       include: {
-        course: { select: { id: true, code: true, title: true } },
-        sections: { orderBy: { order: "asc" }, select: { id: true, order: true, title: true, instructions: true } },
-        questions: { orderBy: { order: "asc" }, include: { choices: { orderBy: { order: "asc" } } } },
+        student: { select: { id: true, studentNumber: true, user: { select: { firstName: true, surname: true, profileImageStorageKey: true } } } },
+        integrityEvents: { orderBy: { createdAt: "desc" }, take: 20 },
+        snapshots: { orderBy: { createdAt: "desc" }, take: 8 },
       },
     });
-    const selected = new Map(attempt.answers.map((answer) => [answer.questionId, answer]));
-    // Shuffle within each section so sections stay in order.
-    const ordered = assessment.shuffleQuestions
-      ? assessment.sections.length
-        ? assessment.sections.flatMap((section) => seededShuffle(assessment.questions.filter((question) => question.sectionId === section.id), `${attempt.id}:${section.id}`)).concat(assessment.questions.filter((question) => !question.sectionId))
-        : seededShuffle(assessment.questions, attempt.id)
-      : assessment.questions;
-    const visible = attempt.status === "SUBMITTED" && !attempt.needsMarking && resultsVisible(assessment);
-    const reveal = visible && assessment.showAnswers;
-
     return {
-      attempt: {
-        id: attempt.id,
-        number: attempt.number,
-        status: attempt.status,
+      assessment: { id: paper.id, title: paper.title, kind: paper.kind, course: paper.course },
+      sitters: attempts.map((attempt) => ({
+        attemptId: attempt.id,
+        student: attempt.student,
         startedAt: attempt.startedAt,
         dueAt: attempt.dueAt,
-        submittedAt: attempt.submittedAt,
-        autoSubmitted: attempt.autoSubmitted,
-        serverNow: new Date(),
-      },
-      assessment: {
-        id: assessment.id,
-        kind: assessment.kind,
-        title: assessment.title,
-        instructions: assessment.instructions,
-        course: assessment.course,
-        totalMarks: assessment.totalMarks,
-        durationMinutes: assessment.durationMinutes,
-        passMark: assessment.passMark,
-        closesAt: assessment.closesAt,
-        sections: assessment.sections,
-      },
-      result: visible
-        ? {
-            score: attempt.score,
-            maxScore: attempt.maxScore,
-            percent: percent(attempt.score ?? 0, attempt.maxScore),
-            passed: assessment.passMark === null ? null : percent(attempt.score ?? 0, attempt.maxScore) >= assessment.passMark,
-            correct: attempt.answers.filter((answer) => answer.isCorrect).length,
-            answered: attempt.answers.filter((answer) => answer.choiceId || answer.textAnswer).length,
-          }
-        : null,
-      resultsMessage:
-        attempt.status === "SUBMITTED" && !visible
-          ? attempt.needsMarking
-            ? "Your written answers are being marked by your lecturer. Your score appears once marking is done."
-            : releaseMessage(assessment)
-          : null,
-      questions: ordered.map((question, index) => {
-        const answer = selected.get(question.id);
-        const choices = assessment.shuffleChoices ? seededShuffle(question.choices, `${attempt.id}:${question.id}`) : question.choices;
-        return {
-          id: question.id,
-          number: index + 1,
-          sectionId: question.sectionId,
-          type: question.type,
-          text: question.text,
-          marks: question.marks,
-          answerLines: resolveAnswerLines(question.type, question.marks, question.answerLines),
-          selectedChoiceId: answer?.choiceId ?? null,
-          textAnswer: answer?.textAnswer ?? null,
-          choices: question.type === "MCQ" ? choices.map((choice) => ({ id: choice.id, text: choice.text, ...(reveal ? { isCorrect: choice.isCorrect } : {}) })) : [],
-          ...(visible ? { marksAwarded: answer?.marksAwarded ?? 0, isCorrect: answer?.isCorrect ?? false, feedback: answer?.feedback ?? null } : {}),
-          ...(reveal ? { explanation: question.explanation } : {}),
-        };
-      }),
+        lastHeartbeatAt: attempt.lastHeartbeatAt,
+        leaveCount: attempt.leaveCount,
+        flagged: attempt.flagged,
+        flagReason: attempt.flagReason,
+        identityStorageKey: attempt.identityStorageKey,
+        ipAddress: attempt.ipAddress,
+        events: attempt.integrityEvents,
+        snapshots: attempt.snapshots,
+      })),
     };
   },
 
-  /** Autosave: records the student's current choices. A null choice clears the answer. */
-  async saveAnswers(userId: string, attemptId: string, answers: AnswerInput[]) {
-    const student = await requireStudentForUser(userId);
-    const attempt = await requireOwnAttempt(student.id, attemptId);
-    if (attempt.status !== "IN_PROGRESS") throw new AppError(409, "ATTEMPT_SUBMITTED", "This attempt has already been submitted");
-    if (attempt.dueAt.getTime() + GRACE_MS < Date.now()) {
-      await finalizeAttempt(attempt.id, true);
-      throw new AppError(409, "TIME_UP", "Time is up. Your answers were submitted automatically.");
-    }
-    if (answers.length) await writeAnswers(attempt.id, attempt.assessmentId, answers);
-    const answered = await prisma.assessmentAnswer.count({ where: { attemptId, OR: [{ choiceId: { not: null } }, { textAnswer: { not: null } }] } });
-    return { saved: answers.length, answered, savedAt: new Date() };
+  async unlockAttempt(actor: Actor, id: string, attemptId: string, ctx: SittingContext) {
+    const paper = await requireAssessment(id);
+    await assertCanAuthor(actor, paper.courseId);
+    const attempt = await prisma.assessmentAttempt.findFirst({ where: { id: attemptId, assessmentId: id } });
+    if (!attempt) throw new AppError(404, "ATTEMPT_NOT_FOUND", "Attempt not found");
+    await unlockSitting(attemptId, ctx.sessionId ?? attempt.sessionId, ctx.ipAddress);
+    audit(actor, "assessment.unlock", id, `Unlocked sitting ${attemptId}`);
+    return this.invigilate(actor, id);
   },
 
-  async submitAttempt(userId: string, attemptId: string, answers: AnswerInput[]) {
-    const student = await requireStudentForUser(userId);
-    const attempt = await requireOwnAttempt(student.id, attemptId);
-    if (attempt.status === "IN_PROGRESS") {
-      const late = attempt.dueAt.getTime() + GRACE_MS < Date.now();
-      if (!late && answers.length) await writeAnswers(attempt.id, attempt.assessmentId, answers);
-      const done = await finalizeAttempt(attempt.id, late);
-      const paper = await prisma.assessment.findUnique({ where: { id: attempt.assessmentId }, include: listInclude });
-      if (done && paper) {
-        notifyLater(
-          { users: [userId] },
-          { title: "Attempt submitted", message: `Your attempt at the ${paperName(paper)} was submitted${late ? " automatically when time ran out" : ""}.`, entityType: "assessment-attempt", entityId: attempt.id, href: "/portal/student/quizzes-and-exams" },
-        );
-        if (done.needsMarking) {
-          notifyLater(
-            { ...authors(paper) },
-            { title: "Script to mark", message: `A student submitted the ${paperName(paper)}. Their written answers need marking.`, entityType: "assessment", entityId: paper.id, href: "/portal/lecturer/quizzes-and-exams" },
-          );
-        }
-      }
-    }
-    return this.getAttempt(userId, attemptId);
+  async disqualifyAttempt(actor: Actor, id: string, attemptId: string, reason: string | null) {
+    const paper = await requireAssessment(id);
+    await assertCanAuthor(actor, paper.courseId);
+    const attempt = await prisma.assessmentAttempt.findFirst({ where: { id: attemptId, assessmentId: id } });
+    if (!attempt) throw new AppError(404, "ATTEMPT_NOT_FOUND", "Attempt not found");
+    if (attempt.status !== "IN_PROGRESS") throw new AppError(409, "ATTEMPT_SUBMITTED", "This sitting has already ended");
+    await voidAttempt(attemptId, "STAFF", actor.id);
+    if (reason) await prisma.assessmentAttempt.update({ where: { id: attemptId }, data: { flagReason: reason.slice(0, 255) } });
+    audit(actor, "assessment.disqualify", id, `Disqualified sitting ${attemptId}`);
+    return this.invigilate(actor, id);
   },
 };
 
@@ -1031,7 +1024,7 @@ async function requireStudentAssessment(studentId: string, id: string) {
   });
   if (!row || row.status !== "APPROVED") throw new AppError(404, "ASSESSMENT_NOT_FOUND", "Quiz or exam not found");
   const enrolled = await prisma.enrollment.findFirst({
-    where: { studentId, courseId: row.courseId, status: { in: ["ACTIVE", "COMPLETED"] } },
+    where: { studentId, courseId: row.courseId, status: "ACTIVE" },
     select: { id: true },
   });
   if (!enrolled) throw new AppError(403, "NOT_ENROLLED", "You are not enrolled in this course");
@@ -1081,7 +1074,7 @@ type AttemptRow = Prisma.AssessmentAttemptGetPayload<object>;
 
 function studentSummary(row: StudentRow, attempts: AttemptRow[]) {
   const visible = resultsVisible(row);
-  const submitted = attempts.filter((attempt) => attempt.status === "SUBMITTED");
+  const submitted = attempts.filter((attempt) => attempt.status === "SUBMITTED" || attempt.status === "VOIDED");
   const best = submitted.reduce<AttemptRow | null>((top, attempt) => (!top || (attempt.score ?? 0) > (top.score ?? 0) ? attempt : top), null);
   const running = attempts.find((attempt) => attempt.status === "IN_PROGRESS");
   return {
@@ -1097,6 +1090,8 @@ function studentSummary(row: StudentRow, attempts: AttemptRow[]) {
     passMark: row.passMark,
     totalMarks: row.totalMarks,
     questionCount: row._count.questions,
+    securityMode: row.securityMode,
+    requireCamera: true,
     phase: phaseOf(row),
     attemptsUsed: attempts.length,
     attemptsLeft: Math.max(0, row.maxAttempts - attempts.length),
@@ -1120,13 +1115,14 @@ function studentSummary(row: StudentRow, attempts: AttemptRow[]) {
           ? releaseMessage(row)
           : null,
     best:
-      best && visible && !best.needsMarking
+      best && (best.status === "VOIDED" || (visible && !best.needsMarking))
         ? {
             attemptId: best.id,
-            score: best.score,
+            score: best.status === "VOIDED" ? 0 : best.score,
             maxScore: best.maxScore,
-            percent: percent(best.score ?? 0, best.maxScore),
-            passed: row.passMark === null ? null : percent(best.score ?? 0, best.maxScore) >= row.passMark,
+            percent: best.status === "VOIDED" ? 0 : percent(best.score ?? 0, best.maxScore),
+            passed: best.status === "VOIDED" ? false : row.passMark === null ? null : percent(best.score ?? 0, best.maxScore) >= row.passMark,
+            voided: best.status === "VOIDED",
           }
         : null,
   };

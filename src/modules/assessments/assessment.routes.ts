@@ -18,7 +18,15 @@ import {
   noteSchema,
   requestChangesSchema,
   updateSchema,
+  attemptIndexSchema,
+  navigateSchema,
+  eventSchema,
+  snapshotSchema,
+  disqualifySchema,
 } from "./assessment.validation.js";
+import { sittingContextOf } from "./sittingContext.js";
+import { sittingRateLimit } from "../../middleware/rateLimit.js";
+import { uploadThumbnailImage } from "../../middleware/upload.js";
 
 /** Quizzes and exams (multiple choice and written answers, optionally in sections). Lecturers author, the Head of Programs approves, students sit them. */
 
@@ -128,25 +136,64 @@ assessmentRouter.put("/:id/scripts/:attemptId/marks", authorize(...AUTHORS), val
 });
 
 // Students start (or resume) a sitting.
-assessmentRouter.post("/:id/attempts", authorize("STUDENT"), validate(idSchema), async (req, res) => {
+assessmentRouter.post("/:id/attempts", authorize("STUDENT"), sittingRateLimit, validate(idSchema), async (req, res) => {
   const { params } = input<typeof idSchema>(res);
-  sendSuccess(res, await assessmentService.startAttempt(req.user!.id, params.id), 201);
+  sendSuccess(res, await assessmentService.startAttempt(req.user!.id, params.id, sittingContextOf(req)), 201);
+});
+
+assessmentRouter.get("/:id/invigilate", authorize(...AUTHORS), validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.invigilate(actor(req), params.id));
+});
+assessmentRouter.post("/:id/attempts/:attemptId/unlock", authorize(...AUTHORS), validate(attemptParamsSchema), async (req, res) => {
+  const { params } = input<typeof attemptParamsSchema>(res);
+  sendSuccess(res, await assessmentService.unlockAttempt(actor(req), params.id, params.attemptId, sittingContextOf(req)));
+});
+assessmentRouter.post("/:id/attempts/:attemptId/disqualify", authorize(...AUTHORS), validate(disqualifySchema), async (req, res) => {
+  const { params, body } = input<typeof disqualifySchema>(res);
+  sendSuccess(res, await assessmentService.disqualifyAttempt(actor(req), params.id, params.attemptId, body.reason));
 });
 
 export const attemptRouter = Router();
-attemptRouter.use(authenticate, authorize("STUDENT"));
+attemptRouter.use(authenticate, authorize("STUDENT"), sittingRateLimit);
 
-attemptRouter.get("/:id", validate(idSchema), async (req, res) => {
-  const { params } = input<typeof idSchema>(res);
-  sendSuccess(res, await assessmentService.getAttempt(req.user!.id, params.id));
+attemptRouter.get("/:id", validate(attemptIndexSchema), async (req, res) => {
+  const { params, query } = input<typeof attemptIndexSchema>(res);
+  sendSuccess(res, await assessmentService.getAttempt(req.user!.id, params.id, sittingContextOf(req), query.index));
 });
 
 attemptRouter.put("/:id/answers", validate(answersSchema), async (req, res) => {
   const { params, body } = input<typeof answersSchema>(res);
-  sendSuccess(res, await assessmentService.saveAnswers(req.user!.id, params.id, body.answers));
+  sendSuccess(res, await assessmentService.saveAnswers(req.user!.id, params.id, body.answers, sittingContextOf(req)));
 });
 
 attemptRouter.post("/:id/submit", validate(answersSchema), async (req, res) => {
   const { params, body } = input<typeof answersSchema>(res);
-  sendSuccess(res, await assessmentService.submitAttempt(req.user!.id, params.id, body.answers));
+  sendSuccess(res, await assessmentService.submitAttempt(req.user!.id, params.id, body.answers, sittingContextOf(req)));
+});
+
+attemptRouter.post("/:id/exit", validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.exitAttempt(req.user!.id, params.id, sittingContextOf(req)));
+});
+
+attemptRouter.post("/:id/heartbeat", validate(idSchema), async (req, res) => {
+  const { params } = input<typeof idSchema>(res);
+  sendSuccess(res, await assessmentService.heartbeat(req.user!.id, params.id, sittingContextOf(req)));
+});
+
+attemptRouter.post("/:id/navigate", validate(navigateSchema), async (req, res) => {
+  const { params, body } = input<typeof navigateSchema>(res);
+  sendSuccess(res, await assessmentService.navigate(req.user!.id, params.id, body.index, sittingContextOf(req)));
+});
+
+attemptRouter.post("/:id/events", validate(eventSchema), async (req, res) => {
+  const { params, body } = input<typeof eventSchema>(res);
+  sendSuccess(res, await assessmentService.recordEvent(req.user!.id, params.id, body.type, body.meta as never, sittingContextOf(req)));
+});
+
+attemptRouter.post("/:id/snapshots", uploadThumbnailImage("file"), validate(snapshotSchema), async (req, res) => {
+  const { params, query } = input<typeof snapshotSchema>(res);
+  if (!req.file) throw new (await import("../../core/errors/AppError.js")).AppError(400, "FILE_REQUIRED", "Attach a camera still");
+  sendSuccess(res, await assessmentService.snapshot(req.user!.id, params.id, req.file, query.kind, sittingContextOf(req)), 201);
 });

@@ -81,11 +81,30 @@ async function resolveFeeProof(userId: string, role: Role, storageKey: string): 
   return { fileName: payment.proofName ?? path.basename(storageKey), mimeType: payment.proofMimeType, allowDownload: true };
 }
 
+async function resolveProctoring(userId: string, role: Role, storageKey: string): Promise<ResolvedFile> {
+  const snapshot = await prisma.assessmentSnapshot.findFirst({
+    where: { storageKey },
+    select: { attempt: { select: { assessment: { select: { courseId: true } } } } },
+  });
+  const identity = snapshot
+    ? null
+    : await prisma.assessmentAttempt.findFirst({
+        where: { identityStorageKey: storageKey },
+        select: { assessment: { select: { courseId: true } } },
+      });
+  const courseId = snapshot?.attempt.assessment.courseId ?? identity?.assessment.courseId;
+  if (!courseId) throw new AppError(404, "FILE_NOT_FOUND", "File not found");
+  if (role === "STUDENT") throw new AppError(403, "FORBIDDEN", "Sitting photos are for staff review");
+  await assertCourseTeachingAccess(userId, role, courseId);
+  return { fileName: path.basename(storageKey), mimeType: "image/jpeg", allowDownload: true };
+}
+
 const resolvers: Record<string, (userId: string, role: Role, storageKey: string) => Promise<ResolvedFile>> = {
   materials: resolveMaterial,
   assignments: resolveAssignment,
   submissions: resolveSubmission,
   "fee-proofs": resolveFeeProof,
+  proctoring: resolveProctoring,
 };
 
 const download: RequestHandler = async (req, res) => {

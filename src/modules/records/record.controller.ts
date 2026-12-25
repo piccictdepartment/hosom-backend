@@ -31,6 +31,15 @@ const getById: RequestHandler = async (_req, res) => {
   sendSuccess(res, record);
 };
 
+const listKeptDocuments: RequestHandler = async (_req, res) => {
+  sendSuccess(res, await recordService.listKeptDocuments());
+};
+
+const keepDocuments: RequestHandler = async (_req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof recordIdSchema>;
+  sendSuccess(res, await recordService.keepDocuments(params.id));
+};
+
 const update: RequestHandler = async (req, res) => {
   const { params, body } = res.locals.validated as z.infer<typeof updateRecordSchema>;
   const files = Array.isArray(req.files) ? req.files : [];
@@ -80,6 +89,8 @@ const directorReview: RequestHandler = async (req, res) => {
 };
 
 export const recordController = {
+  listKeptDocuments,
+  keepDocuments,
   create,
   list,
   getById,

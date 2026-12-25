@@ -16,6 +16,9 @@ import {
 
 export const recordRouter = Router();
 
+recordRouter.get('/kept-documents', authenticate, authorize('ADMINISTRATION'), recordController.listKeptDocuments);
+recordRouter.post('/:id/keep-documents', authenticate, authorize('ADMINISTRATION'), validate(recordIdSchema), recordController.keepDocuments);
+
 recordRouter.get(
   "/",
   authenticate,

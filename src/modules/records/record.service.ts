@@ -161,6 +161,20 @@ export async function getRecordById(id: string) {
   return record;
 }
 
+export async function listKeptDocuments() {
+  return prisma.recordDocument.findMany({
+    where: { kept: true },
+    include: { record: { select: { id: true, title: true, category: true, otherCategory: true } } },
+    orderBy: { createdAt: 'desc' },
+  });
+}
+
+export async function keepDocuments(id: string) {
+  await getRecordById(id);
+  const result = await prisma.recordDocument.updateMany({ where: { recordId: id, kept: false }, data: { kept: true } });
+  return { kept: result.count };
+}
+
 export interface UpdateRecordInput {
   title?: string;
   category?: RecordCategory;
@@ -234,19 +248,19 @@ export async function updateRecord(
 }
 
 export async function deleteRecord(id: string) {
-  const existing = await prisma.record.findUnique({
-    where: { id },
-    include: { documents: true },
+  const removedDocuments = await prisma.$transaction(async (tx) => {
+    const existing = await tx.record.findUnique({ where: { id }, include: { documents: true } });
+    if (!existing) throw new AppError(404, "RECORD_NOT_FOUND", "Record not found");
+    // Detach retained files before deleting the record and its remaining attachments.
+    await tx.recordDocument.updateMany({ where: { recordId: id, kept: true }, data: { recordId: null, sourceTitle: existing.title } });
+    const removed = await tx.recordDocument.findMany({ where: { recordId: id }, select: { storageKey: true } });
+    await tx.recordDocument.deleteMany({ where: { recordId: id } });
+    await tx.record.delete({ where: { id } });
+    return removed;
   });
 
-  if (!existing) {
-    throw new AppError(404, "RECORD_NOT_FOUND", "Record not found");
-  }
-
-  await prisma.record.delete({ where: { id } });
-
   await Promise.allSettled(
-    existing.documents.map((doc) => storageService.deleteFile(doc.storageKey)),
+    removedDocuments.map((doc) => storageService.deleteFile(doc.storageKey)),
   );
 
   return { deleted: true, id };

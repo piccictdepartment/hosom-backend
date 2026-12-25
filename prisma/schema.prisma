@@ -1158,14 +1158,16 @@ model RecordApprovalLog {
 
 model RecordDocument {
   id           String   @id @default(uuid()) @db.VarChar(36)
-  recordId     String   @map("record_id") @db.VarChar(36)
-  record       Record   @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  recordId     String?  @map("record_id") @db.VarChar(36)
+  record       Record?  @relation(fields: [recordId], references: [id], onDelete: SetNull)
+  sourceTitle  String?  @map("source_title") @db.VarChar(255)
   originalName String   @map("original_name") @db.VarChar(255)
   fileName     String   @map("file_name") @db.VarChar(255)
   storageKey   String   @map("storage_key") @db.VarChar(500)
   fileUrl      String   @map("file_url") @db.VarChar(500)
   mimeType     String   @map("mime_type") @db.VarChar(120)
   sizeBytes    Int      @map("size_bytes")
+  kept         Boolean  @default(false)
   createdAt    DateTime @default(now()) @map("created_at")
 
   @@index([recordId])

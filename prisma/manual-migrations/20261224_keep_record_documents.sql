@@ -1,0 +1,1 @@
+ALTER TABLE `record_documents` ADD COLUMN `kept` BOOLEAN NOT NULL DEFAULT FALSE;

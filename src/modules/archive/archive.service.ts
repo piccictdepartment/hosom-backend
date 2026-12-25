@@ -94,8 +94,9 @@ export async function listArchive(query: {
                     { record: { title: searchContains(search) } },
                     { record: { description: searchContains(search) } },
                   ],
+                  recordId: { not: null },
                 }
-              : {},
+              : { recordId: { not: null } },
             include: {
               record: {
                 include: {
@@ -116,8 +117,9 @@ export async function listArchive(query: {
                     { record: { title: searchContains(search) } },
                     { record: { description: searchContains(search) } },
                   ],
+                  recordId: { not: null },
                 }
-              : {},
+              : { recordId: { not: null } },
           })
         : 0,
       includeRequisitions && (!query.category || query.category === "REQUISITION")
@@ -216,15 +218,15 @@ export async function listArchive(query: {
     ...records.map((document): ArchiveItem => ({
       id: document.id,
       source: "institutional",
-      category: document.record.category,
-      title: document.record.title,
+      category: document.record?.category ?? 'INSTITUTIONAL',
+      title: document.record?.title ?? document.sourceTitle ?? document.originalName,
       originalName: document.originalName,
       mimeType: document.mimeType,
       sizeBytes: document.sizeBytes,
       uploadedAt: document.createdAt,
       reference: null,
-      status: document.record.status,
-      person: `${document.record.createdBy.firstName} ${document.record.createdBy.surname}`,
+      status: document.record?.status ?? null,
+      person: document.record ? `${document.record.createdBy.firstName} ${document.record.createdBy.surname}` : null,
       programme: null,
       intake: null,
       studentNumber: null,
@@ -299,8 +301,8 @@ export async function getArchiveFile(source: ArchiveSource, id: string, actorRol
       select: { originalName: true, mimeType: true, storageKey: true },
     });
   } else if (source === "institutional") {
-    document = await prisma.recordDocument.findUnique({
-      where: { id },
+    document = await prisma.recordDocument.findFirst({
+      where: { id, recordId: { not: null } },
       select: { originalName: true, mimeType: true, storageKey: true },
     });
   } else if (source === "requisition") {

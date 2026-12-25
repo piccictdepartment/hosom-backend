@@ -1,4 +1,5 @@
 import { prisma } from "../../config/database.js";
+import { sendEmail } from "../../integrations/email/mailer.js";
 import { AppError } from "../../core/errors/AppError.js";
 import type { Prisma, VoidReason } from "../../generated/prisma/client.js";
 import { requireStudentForUser } from "../../utils/courseAccess.js";
@@ -596,6 +597,20 @@ export const sittingService = {
         where: { id: attemptId },
         data: { leaveCount: { increment: 1 }, flagged: true, flagReason: "Left the exam room" },
       });
+      void Promise.all([
+        prisma.user.findUnique({ where: { id: paper.createdById }, select: { email: true, firstName: true, lastName: true } }),
+        prisma.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true, email: true } }),
+      ]).then(([lecturer, studentUser]) => {
+        if (!lecturer?.email) return;
+        const studentName = studentUser ? `${studentUser.firstName} ${studentUser.lastName}`.trim() : student.studentNumber ?? "A student";
+        const eventLabel = type === "FULLSCREEN_EXIT" ? "exited fullscreen" : "left exam focus";
+        return sendEmail({
+          to: lecturer.email,
+          subject: `[HOSOM] Exam focus alert: ${paper.title}`,
+          text: `${studentName} (${student.studentNumber ?? studentUser?.email ?? attemptId}) ${eventLabel} during "${paper.title}".`,
+          html: `<p><strong>Exam focus alert</strong></p><p><strong>${studentName}</strong> (${student.studentNumber ?? studentUser?.email ?? attemptId}) ${eventLabel} during <strong>${paper.title}</strong>.</p>`,
+        });
+      }).catch(() => undefined);
     }
     return { ok: true };
   },

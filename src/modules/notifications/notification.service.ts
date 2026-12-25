@@ -126,7 +126,11 @@ function notificationPath(href: string) {
 
 /** Unread activity counts keyed by the notification destination path. */
 export async function getUnreadNavBadges(userId: string) {
-  const [rows, unreadCount] = await prisma.$transaction([
+  // These are independent, read-only queries. Running them in a transaction
+  // holds a connection while the database is under load and can exceed
+  // Prisma's short transaction timeout (P2028), turning a harmless badge
+  // refresh into a 500 response.
+  const [rows, unreadCount] = await Promise.all([
     prisma.inAppNotification.findMany({
       where: { userId, readAt: null, href: { not: null } },
       select: { href: true },

@@ -135,7 +135,7 @@ after(async () => {
   }
 });
 
-test("locked sitting hides keys, returns one question, binds session, and stays open until finish time", async () => {
+test("locked sitting hides keys, returns one question, binds session, and allows an early hand-in only when complete", async () => {
   const tokens = await seedPaper();
   const paperId = await publishExam(tokens);
 
@@ -176,15 +176,67 @@ test("locked sitting hides keys, returns one question, binds session, and stays 
 
   const early = await request(app).post(`/api/assessment-attempts/${attemptId}/submit`).set("Authorization", `Bearer ${tokens.studentToken}`).send({ answers: [] });
   assert.equal(early.status, 409);
-  assert.equal(early.body.error.code, "SITTING_OPEN");
+  assert.equal(early.body.error.code, "ANSWERS_INCOMPLETE");
 
   const exited = await request(app).post(`/api/assessment-attempts/${attemptId}/exit`).set("Authorization", `Bearer ${tokens.studentToken}`);
   assert.equal(exited.status, 409);
-  assert.equal(exited.body.error.code, "SITTING_OPEN");
+  assert.equal(exited.body.error.code, "ANSWERS_INCOMPLETE");
+
+  const second = await request(app)
+    .post(`/api/assessment-attempts/${attemptId}/navigate`)
+    .set("Authorization", `Bearer ${tokens.studentToken}`)
+    .send({ index: 1 });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const secondQuestion = second.body.data.questions[0];
+  const completed = await request(app)
+    .post(`/api/assessment-attempts/${attemptId}/submit`)
+    .set("Authorization", `Bearer ${tokens.studentToken}`)
+    .send({ answers: [{ questionId: secondQuestion.id, choiceId: secondQuestion.choices[0].id }] });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  assert.equal(completed.body.data.attempt.status, "SUBMITTED");
+  assert.equal(completed.body.data.attempt.autoSubmitted, false);
 
   const stillOpen = await request(app).get(`/api/assessment-attempts/${attemptId}`).set("Authorization", `Bearer ${tokens.studentToken}`);
   assert.equal(stillOpen.status, 200);
-  assert.equal(stillOpen.body.data.attempt.status, "IN_PROGRESS");
+  assert.equal(stillOpen.body.data.attempt.status, "SUBMITTED");
+
+  const invigilation = await request(app).get(`/api/assessments/${paperId}/invigilate`).set("Authorization", `Bearer ${tokens.lecturerToken}`);
+  assert.equal(invigilation.status, 200, JSON.stringify(invigilation.body));
+  assert.equal(invigilation.body.data.sitters.length, 0);
+});
+
+test("time-up submits a partial sitting immediately and leaves unanswered questions at zero", async () => {
+  const tokens = await seedPaper();
+  const paperId = await publishExam(tokens);
+  const started = await request(app).post(`/api/assessments/${paperId}/attempts`).set("Authorization", `Bearer ${tokens.studentToken}`);
+  assert.equal(started.status, 201, JSON.stringify(started.body));
+  const attemptId = started.body.data.attempt.id as string;
+  const firstQuestion = started.body.data.questions[0];
+  const storedQuestion = await prisma.assessmentQuestion.findUniqueOrThrow({ where: { id: firstQuestion.id }, include: { choices: true } });
+  const correctChoice = storedQuestion.choices.find((choice) => choice.isCorrect);
+  assert.ok(correctChoice);
+
+  const identity = await request(app)
+    .post(`/api/assessment-attempts/${attemptId}/snapshots?kind=identity`)
+    .set("Authorization", `Bearer ${tokens.studentToken}`)
+    .attach("file", JPEG, { filename: "identity.jpg", contentType: "image/jpeg" });
+  assert.equal(identity.status, 201, JSON.stringify(identity.body));
+  const saved = await request(app)
+    .put(`/api/assessment-attempts/${attemptId}/answers`)
+    .set("Authorization", `Bearer ${tokens.studentToken}`)
+    .send({ answers: [{ questionId: firstQuestion.id, choiceId: correctChoice.id }] });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+
+  await prisma.assessmentAttempt.update({ where: { id: attemptId }, data: { dueAt: new Date(Date.now() - 1_000) } });
+  const submitted = await request(app).post(`/api/assessment-attempts/${attemptId}/submit`).set("Authorization", `Bearer ${tokens.studentToken}`).send({ answers: [] });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
+  assert.equal(submitted.body.data.attempt.status, "SUBMITTED");
+  assert.equal(submitted.body.data.attempt.autoSubmitted, true);
+
+  const scored = await prisma.assessmentAttempt.findUniqueOrThrow({ where: { id: attemptId }, select: { score: true, maxScore: true } });
+  assert.equal(scored.score, 1);
+  assert.equal(scored.maxScore, 2);
+  assert.equal(await prisma.assessmentAnswer.count({ where: { attemptId } }), 1);
 });
 
 test("lecturer unlock lets the next sitting request rebind", async () => {

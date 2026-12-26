@@ -9,7 +9,6 @@ import type { AnswerInput } from "./assessment.validation.js";
 import type { SittingContext } from "./sittingContext.js";
 import { forgetLock, lockMatches, normaliseIp, readLock, rememberLock } from "./sittingLock.js";
 
-const GRACE_MS = 20_000;
 const HEARTBEAT_GRACE_MS = 180_000;
 const HEARTBEAT_WRITE_MS = 12_000;
 
@@ -225,7 +224,7 @@ async function finalizeAttempt(attemptId: string, auto: boolean) {
 
 export async function finalizeExpiredAttempts(where: Prisma.AssessmentAttemptWhereInput) {
   const expired = await prisma.assessmentAttempt.findMany({
-    where: { ...where, status: "IN_PROGRESS", dueAt: { lt: new Date(Date.now() - GRACE_MS) } },
+    where: { ...where, status: "IN_PROGRESS", dueAt: { lte: new Date() } },
     select: { id: true },
   });
   for (const row of expired) await finalizeAttempt(row.id, true);
@@ -314,7 +313,7 @@ export async function buildAttemptView(userId: string, attemptId: string, ctx: S
     throw error;
   });
 
-  if (attempt.status === "IN_PROGRESS" && attempt.dueAt.getTime() + GRACE_MS < Date.now()) {
+  if (attempt.status === "IN_PROGRESS" && attempt.dueAt.getTime() <= Date.now()) {
     await finalizeAttempt(attempt.id, true);
     attempt = await requireOwnAttempt(student.id, attemptId);
   }
@@ -517,7 +516,7 @@ export const sittingService = {
     if (attempt.status !== "IN_PROGRESS") throw new AppError(409, "ATTEMPT_SUBMITTED", "This attempt has already been submitted");
     await assertSittingLock(attempt, paper, ctx);
     if (!attempt.identityStorageKey) throw new AppError(409, "CAMERA_REQUIRED", "Capture your identity photo before answering.");
-    if (attempt.dueAt.getTime() + GRACE_MS < Date.now()) {
+    if (attempt.dueAt.getTime() <= Date.now()) {
       await finalizeAttempt(attempt.id, true);
       throw new AppError(409, "TIME_UP", "Time is up. Your answers were submitted automatically.");
     }
@@ -538,28 +537,36 @@ export const sittingService = {
     });
     if (attempt.status === "IN_PROGRESS") {
       await assertSittingLock(attempt, paper, ctx);
-      if (attempt.dueAt.getTime() > Date.now()) {
-        throw new AppError(409, "SITTING_OPEN", "This sitting stays open until the finish time.");
-      }
       if (answers.length) {
         const allowed = new Set(
           (attempt.drawnQuestions.length ? attempt.drawnQuestions.map((row) => row.questionId) : (await prisma.assessmentQuestion.findMany({ where: { assessmentId: paper.id }, select: { id: true } })).map((row) => row.id)),
         );
         await writeAnswers(attempt.id, allowed, answers);
       }
-      await finalizeAttempt(attempt.id, true);
-      await logEvent(attempt.id, "AUTO_SUBMIT");
+      const timedOut = attempt.dueAt.getTime() <= Date.now();
+      if (!timedOut) {
+        const questionIds = attempt.drawnQuestions.length
+          ? attempt.drawnQuestions.map((row) => row.questionId)
+          : (await prisma.assessmentQuestion.findMany({ where: { assessmentId: paper.id }, select: { id: true } })).map((row) => row.id);
+        const answered = await prisma.assessmentAnswer.count({
+          where: {
+            attemptId,
+            questionId: { in: questionIds },
+            OR: [{ choiceId: { not: null } }, { textAnswer: { not: null } }],
+          },
+        });
+        if (answered < questionIds.length) {
+          throw new AppError(409, "ANSWERS_INCOMPLETE", "Answer every question before submitting early.");
+        }
+      }
+      await finalizeAttempt(attempt.id, timedOut);
+      await logEvent(attempt.id, timedOut ? "AUTO_SUBMIT" : "SUBMIT");
     }
     return buildAttemptView(userId, attemptId, ctx);
   },
 
   async exitAttempt(userId: string, attemptId: string, ctx: SittingContext) {
-    const student = await requireActiveStudent(userId);
-    const attempt = await requireOwnAttempt(student.id, attemptId);
-    const paper = await prisma.assessment.findUniqueOrThrow({ where: { id: attempt.assessmentId } });
-    if (attempt.status !== "IN_PROGRESS") throw new AppError(409, "ATTEMPT_SUBMITTED", "This attempt has already ended");
-    await assertSittingLock(attempt, paper, ctx);
-    throw new AppError(409, "SITTING_OPEN", "This sitting stays open until the finish time.");
+    return this.submitAttempt(userId, attemptId, [], ctx);
   },
 
   async heartbeat(userId: string, attemptId: string, ctx: SittingContext) {

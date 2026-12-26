@@ -7,6 +7,7 @@ import type {
   directorReviewSchema,
   headOfHosomReviewSchema,
   listRecordsSchema,
+  keepRecordDocumentSchema,
   recordIdSchema,
   sendRecordSchema,
   updateRecordSchema,
@@ -21,7 +22,7 @@ const create: RequestHandler = async (req, res) => {
 
 const list: RequestHandler = async (_req, res) => {
   const { query } = res.locals.validated as z.infer<typeof listRecordsSchema>;
-  const result = await recordService.listRecords(query);
+  const result = await recordService.listRecords(query, _req.user!.id);
   sendSuccess(res, result);
 };
 
@@ -31,13 +32,13 @@ const getById: RequestHandler = async (_req, res) => {
   sendSuccess(res, record);
 };
 
-const listKeptDocuments: RequestHandler = async (_req, res) => {
-  sendSuccess(res, await recordService.listKeptDocuments());
+const listKeptDocuments: RequestHandler = async (req, res) => {
+  sendSuccess(res, await recordService.listKeptDocuments(req.user!.id));
 };
 
-const keepDocuments: RequestHandler = async (_req, res) => {
-  const { params } = res.locals.validated as z.infer<typeof recordIdSchema>;
-  sendSuccess(res, await recordService.keepDocuments(params.id));
+const keepDocument: RequestHandler = async (req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof keepRecordDocumentSchema>;
+  sendSuccess(res, await recordService.keepDocument(params.id, params.documentId, req.user!.id));
 };
 
 const update: RequestHandler = async (req, res) => {
@@ -90,7 +91,7 @@ const directorReview: RequestHandler = async (req, res) => {
 
 export const recordController = {
   listKeptDocuments,
-  keepDocuments,
+  keepDocument,
   create,
   list,
   getById,

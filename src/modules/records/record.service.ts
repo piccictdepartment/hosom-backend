@@ -100,7 +100,7 @@ export async function createRecord(
   }
 }
 
-export async function listRecords(query: ListRecordsQuery) {
+export async function listRecords(query: ListRecordsQuery, userId: string) {
   const where: Prisma.RecordWhereInput = {};
 
   if (query.category) {
@@ -137,8 +137,18 @@ export async function listRecords(query: ListRecordsQuery) {
     prisma.record.count({ where }),
   ]);
 
+  const keptDocumentIds = new Set(
+    (await prisma.recordDocumentKeep.findMany({
+      where: { userId, documentId: { in: items.flatMap((record) => record.documents.map((document) => document.id)) } },
+      select: { documentId: true },
+    })).map((keep) => keep.documentId),
+  );
+
   return {
-    items,
+    items: items.map((record) => ({
+      ...record,
+      documents: record.documents.map((document) => ({ ...document, savedByMe: keptDocumentIds.has(document.id) })),
+    })),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -161,18 +171,27 @@ export async function getRecordById(id: string) {
   return record;
 }
 
-export async function listKeptDocuments() {
-  return prisma.recordDocument.findMany({
-    where: { kept: true },
-    include: { record: { select: { id: true, title: true, category: true, otherCategory: true } } },
-    orderBy: { createdAt: 'desc' },
+export async function listKeptDocuments(userId: string) {
+  const keeps = await prisma.recordDocumentKeep.findMany({
+    where: { userId },
+    include: { document: { include: { record: { select: { id: true, title: true, category: true, otherCategory: true } } } } },
+    orderBy: { keptAt: 'desc' },
   });
+  return keeps.map((keep) => ({ ...keep.document, keptAt: keep.keptAt }));
 }
 
-export async function keepDocuments(id: string) {
-  await getRecordById(id);
-  const result = await prisma.recordDocument.updateMany({ where: { recordId: id, kept: false }, data: { kept: true } });
-  return { kept: result.count };
+export async function keepDocument(recordId: string, documentId: string, userId: string) {
+  const document = await prisma.recordDocument.findFirst({ where: { id: documentId, recordId }, select: { id: true } });
+  if (!document) throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found on this record");
+  await prisma.$transaction([
+    prisma.recordDocumentKeep.upsert({
+      where: { documentId_userId: { documentId, userId } },
+      update: {},
+      create: { documentId, userId },
+    }),
+    prisma.recordDocument.update({ where: { id: documentId }, data: { kept: true } }),
+  ]);
+  return { kept: true };
 }
 
 export interface UpdateRecordInput {

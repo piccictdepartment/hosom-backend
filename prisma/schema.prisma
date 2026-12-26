@@ -47,6 +47,7 @@ model User {
   applicationActivities       ApplicationActivity[]       @relation("ApplicationActivityActor")
   createdRecords              Record[]                    @relation("RecordCreator")
   recordApprovalLogs          RecordApprovalLog[]         @relation("RecordApprovalActor")
+  keptRecordDocuments         RecordDocumentKeep[]
   requestedRequisitions       Requisition[]               @relation("RequisitionRequester")
   requisitionApprovalLogs     RequisitionApprovalLog[]    @relation("RequisitionApprovalActor")
   recordedRequisitionPayments RequisitionPayment[]        @relation("RequisitionPaymentRecorder")
@@ -1168,10 +1169,23 @@ model RecordDocument {
   mimeType     String   @map("mime_type") @db.VarChar(120)
   sizeBytes    Int      @map("size_bytes")
   kept         Boolean  @default(false)
+  keeps        RecordDocumentKeep[]
   createdAt    DateTime @default(now()) @map("created_at")
 
   @@index([recordId])
   @@map("record_documents")
+}
+
+model RecordDocumentKeep {
+  documentId String         @map("document_id") @db.VarChar(36)
+  userId     String         @map("user_id")
+  keptAt     DateTime       @default(now()) @map("kept_at")
+  document   RecordDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([documentId, userId])
+  @@index([userId, keptAt])
+  @@map("record_document_keeps")
 }
 
 // ------------------------------------------------------

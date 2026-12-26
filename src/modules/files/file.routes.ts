@@ -100,11 +100,11 @@ async function resolveProctoring(userId: string, role: Role, storageKey: string)
 }
 
 const resolvers: Record<string, (userId: string, role: Role, storageKey: string) => Promise<ResolvedFile>> = {
-  records: async (_userId, role, storageKey) => {
+  records: async (userId, role, storageKey) => {
     if (!['ADMINISTRATION', 'HEAD_OF_HOSOM', 'DIRECTOR', 'SYSTEM_ADMIN'].includes(role)) throw new AppError(403, 'FORBIDDEN', 'You cannot access record documents');
-    const doc = await prisma.recordDocument.findFirst({ where: { storageKey } });
+    const doc = await prisma.recordDocument.findFirst({ where: { storageKey }, include: { keeps: { where: { userId }, select: { userId: true } } } });
     if (!doc) throw new AppError(404, 'FILE_NOT_FOUND', 'File not found');
-    if (!doc.recordId && role !== 'ADMINISTRATION') throw new AppError(403, 'FORBIDDEN', 'This kept document is available to Administration');
+    if (!doc.recordId && (role !== 'ADMINISTRATION' || doc.keeps.length === 0)) throw new AppError(403, 'FORBIDDEN', 'This kept document is available to its administrator');
     return { fileName: doc.originalName, mimeType: doc.mimeType, allowDownload: true };
   },
   materials: resolveMaterial,

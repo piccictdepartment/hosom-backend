@@ -53,6 +53,12 @@ export const feeController = {
     return sendSuccess(res, feeStructure, 201);
   },
 
+  async createForStudents(_req: Request, res: Response) {
+    const { body } = res.locals.validated;
+    const result = await feeService.createForStudents(body);
+    return sendSuccess(res, result, 201);
+  },
+
   async update(_req: Request, res: Response) {
     const { params, body } = res.locals.validated;
     const feeStructure = await feeService.update(params.id, body);

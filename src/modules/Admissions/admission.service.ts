@@ -1196,7 +1196,13 @@ export const admissionService = {
             include: {
               program: {
                 select: {
+                  name: true,
                   referenceProgramId: true,
+                },
+              },
+              intake: {
+                select: {
+                  name: true,
                 },
               },
             },
@@ -1315,14 +1321,14 @@ export const admissionService = {
           const programEnrollment = await tx.programEnrollment.upsert({
             where: {
               studentId_programId_academicPeriodId: {
-                studentId: application.student.id,
+                studentId: student.id,
                 programId,
                 academicPeriodId: targetPeriod.id,
               },
             },
             update: { status: "ACTIVE" },
             create: {
-              studentId: application.student.id,
+              studentId: student.id,
               programId,
               academicPeriodId: targetPeriod.id,
               status: "ACTIVE",
@@ -1330,7 +1336,7 @@ export const admissionService = {
           });
 
           await feeService.assignFeesForProgramEnrollment(tx, {
-            studentId: application.student.id,
+            studentId: student.id,
             programId,
             academicPeriodId: targetPeriod.id,
           });
@@ -1347,7 +1353,7 @@ export const admissionService = {
           if (periodCourses.length > 0) {
             const existingEnrollments = await tx.enrollment.findMany({
               where: {
-                studentId: application.student.id,
+                studentId: student.id,
                 academicPeriodId: targetPeriod.id,
                 courseId: { in: periodCourses.map((c) => c.id) },
               },

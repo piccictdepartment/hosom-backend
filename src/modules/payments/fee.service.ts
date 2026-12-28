@@ -3,9 +3,9 @@ import { randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors/AppError.js";
-import type { Prisma } from "../../generated/prisma/client.js";
 import type { z } from "zod";
 import type {
+  createBulkStudentFeeSchema,
   createFeePaymentSchema,
   createFeeStructureSchema,
   listFeeAccountsSchema,
@@ -344,6 +344,86 @@ export const feeService = {
         status: input.status,
       },
       include: feeStructureListInclude,
+    });
+  },
+
+  async createForStudents(
+    input: z.infer<typeof createBulkStudentFeeSchema>["body"],
+  ) {
+    const uniqueStudentIds = [...new Set(input.studentIds)];
+
+    return prisma.$transaction(async (tx) => {
+      const academicPeriod = await tx.academicPeriod.findUnique({
+        where: { id: input.academicPeriodId },
+        select: { id: true },
+      });
+
+      if (!academicPeriod) {
+        throw new AppError(
+          404,
+          "ACADEMIC_PERIOD_NOT_FOUND",
+          "Academic period not found",
+        );
+      }
+
+      const students = await tx.student.findMany({
+        where: { id: { in: uniqueStudentIds } },
+        select: { id: true, status: true },
+      });
+
+      if (students.length !== uniqueStudentIds.length) {
+        throw new AppError(
+          404,
+          "STUDENT_NOT_FOUND",
+          "One or more selected students were not found",
+        );
+      }
+
+      if (students.some((student) => student.status !== "ACTIVE")) {
+        throw new AppError(
+          400,
+          "STUDENT_NOT_ACTIVE",
+          "Fees can only be assigned to active students",
+        );
+      }
+
+      const feeStructure = await tx.feeStructure.create({
+        data: {
+          name: input.name,
+          description: input.description,
+          category: input.category,
+          amount: input.amount,
+          academicPeriodId: input.academicPeriodId,
+          programId: null,
+          studentId: uniqueStudentIds.length === 1 ? uniqueStudentIds[0] : null,
+          dueDate: input.dueDate,
+          status: input.status ?? "ACTIVE",
+        },
+        include: feeStructureListInclude,
+      });
+
+      let createdAccounts = 0;
+
+      if (feeStructure.status === "ACTIVE") {
+        const result = await tx.studentFeeAccount.createMany({
+          data: uniqueStudentIds.map((studentId) => ({
+            studentId,
+            feeStructureId: feeStructure.id,
+            amountDue: feeStructure.amount,
+            amountPaid: 0,
+            balance: feeStructure.amount,
+            status: "OPEN" as const,
+          })),
+          skipDuplicates: true,
+        });
+        createdAccounts = result.count;
+      }
+
+      return {
+        feeStructure,
+        createdAccounts,
+        studentCount: uniqueStudentIds.length,
+      };
     });
   },
 

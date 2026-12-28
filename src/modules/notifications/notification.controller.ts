@@ -33,4 +33,24 @@ const unreadCount: RequestHandler = async (req, res) => {
   sendSuccess(res, { unreadCount: await notificationService.getUnreadNotificationCount(req.user!.id) });
 };
 
-export const notificationController = { list, markRead, markAllRead, unreadCount };
+const remove: RequestHandler = async (req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof notificationIdSchema>;
+  const deleted = await notificationService.deleteNotification(params.id, req.user!.id);
+  if (!deleted) {
+    throw new AppError(404, "NOTIFICATION_NOT_FOUND", "Notification not found");
+  }
+  sendSuccess(res, { deleted: true });
+};
+
+const clearAll: RequestHandler = async (req, res) => {
+  sendSuccess(res, await notificationService.clearAllNotifications(req.user!.id));
+};
+
+export const notificationController = {
+  list,
+  markRead,
+  markAllRead,
+  unreadCount,
+  remove,
+  clearAll,
+};

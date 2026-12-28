@@ -120,9 +120,25 @@ export async function getUnreadNotificationCount(userId: string) {
   return prisma.inAppNotification.count({ where: { userId, readAt: null } });
 }
 
+export async function deleteNotification(id: string, userId: string) {
+  const result = await prisma.inAppNotification.deleteMany({
+    where: { id, userId },
+  });
+  return result.count > 0;
+}
+
+export async function clearAllNotifications(userId: string) {
+  const result = await prisma.inAppNotification.deleteMany({
+    where: { userId },
+  });
+  return { deleted: result.count };
+}
+
 export const notificationService = {
   listNotifications,
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
+  deleteNotification,
+  clearAllNotifications,
 };

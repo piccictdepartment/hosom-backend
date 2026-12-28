@@ -25,6 +25,7 @@ import { reportRouter } from "../modules/reports/report.routes.js";
 import { communicationRouter } from "../modules/communications/communication.routes.js";
 import { notificationRouter } from "../modules/notifications/notification.routes.js";
 import { financeRouter } from "../modules/finance/finance.routes.js";
+import { mailerRouter } from "../modules/mailer/mailer.routes.js";
 
 export const apiRouter = Router();
 
@@ -49,6 +50,7 @@ apiRouter.use("/reports", reportRouter);
 apiRouter.use("/communications", communicationRouter);
 apiRouter.use("/notifications", notificationRouter);
 apiRouter.use("/finance", financeRouter);
+apiRouter.use("/mailer", mailerRouter);
 
 apiRouter.use("/uploads", uploadRouter);
 apiRouter.use("/records", recordRouter);

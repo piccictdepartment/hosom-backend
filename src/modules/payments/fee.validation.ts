@@ -130,3 +130,16 @@ export const createFeePaymentSchema = z.object({
     notes: z.string().trim().max(500).optional().nullable(),
   }).strict(),
 });
+
+export const createBulkStudentFeeSchema = z.object({
+  body: z.object({
+    name: z.string().trim().min(2).max(150),
+    description: z.string().trim().max(500).optional().nullable(),
+    category: feeCategory.default("OTHER"),
+    amount: z.number().positive().finite(),
+    academicPeriodId: z.uuid(),
+    dueDate: z.coerce.date().optional().nullable(),
+    status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
+    studentIds: z.array(z.uuid()).min(1, "Select at least one active student"),
+  }).strict(),
+});

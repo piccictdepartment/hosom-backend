@@ -6,6 +6,7 @@ import { validate } from "../../middleware/validate.js";
 import { feeController } from "./fee.controller.js";
 import { uploadDocumentFile } from "../../middleware/upload.js";
 import {
+  createBulkStudentFeeSchema,
   approveFeePaymentSchema,
   rejectFeePaymentSchema,
   submitStudentPaymentSchema,
@@ -64,6 +65,12 @@ paymentRouter.post(
   "/fee-structures",
   validate(createFeeStructureSchema),
   feeController.create,
+);
+
+paymentRouter.post(
+  "/fee-structures/bulk-students",
+  validate(createBulkStudentFeeSchema),
+  feeController.createForStudents,
 );
 
 paymentRouter.patch(

@@ -40,6 +40,7 @@ import { reportRouter } from "../modules/reports/report.routes.js";
 import { communicationRouter } from "../modules/communications/communication.routes.js";
 import { notificationRouter } from "../modules/notifications/notification.routes.js";
 import { financeRouter } from "../modules/finance/finance.routes.js";
+import { mailerRouter } from "../modules/mailer/mailer.routes.js";
 
 export const apiRouter = Router();
 
@@ -66,6 +67,7 @@ export const apiMounts = [
   ["/communications", communicationRouter],
   ["/notifications", notificationRouter],
   ["/finance", financeRouter],
+  ["/mailer", mailerRouter],
   ["/live-classes", liveClassRouter],
   ["/lecturers", lecturerRouter],
   ["/academic-periods", academicPeriodRouter],

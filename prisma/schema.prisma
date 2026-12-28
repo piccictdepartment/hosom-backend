@@ -60,6 +60,8 @@ model User {
   financeDocuments            FinanceDocument[]           @relation("FinanceDocumentUploader")
   storedFiles                 StoredFile[]                @relation("StoredFileUploader")
   financeReports              FinanceReport[]             @relation("FinanceReportGenerator")
+  mailerContacts              MailerContact[]             @relation("MailerContactCreator")
+  mailerMessages              MailerMessage[]             @relation("MailerMessageSender")
 
   recordedFeePayments FeePayment[] @relation("FeePaymentRecorder")
 
@@ -2078,6 +2080,39 @@ model InAppNotification {
 
   @@index([userId, readAt, createdAt])
   @@map("in_app_notifications")
+}
+
+model MailerContact {
+  id          String   @id @default(uuid()) @db.VarChar(36)
+  name        String   @db.VarChar(180)
+  email       String   @db.VarChar(180)
+  contactName String?  @map("contact_name") @db.VarChar(160)
+  phone       String?  @db.VarChar(40)
+  address     String?  @db.VarChar(255)
+  createdById String   @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  createdBy User @relation("MailerContactCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([createdById, createdAt])
+  @@map("mailer_contacts")
+}
+
+model MailerMessage {
+  id              String   @id @default(uuid()) @db.VarChar(36)
+  subject         String   @db.VarChar(220)
+  body            String   @db.Text
+  recipientEmails String   @map("recipient_emails") @db.Text
+  recipientNames  String   @map("recipient_names") @db.Text
+  attachmentName  String?  @map("attachment_name") @db.VarChar(255)
+  senderId        String   @map("sender_id")
+  senderRole      Role     @map("sender_role")
+  sentAt          DateTime @default(now()) @map("sent_at")
+
+  sender User @relation("MailerMessageSender", fields: [senderId], references: [id], onDelete: Restrict)
+
+  @@index([senderId, sentAt])
+  @@map("mailer_messages")
 }
 
 // ------------------------------------------------------

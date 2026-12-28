@@ -29,3 +29,9 @@ notificationRouter.patch(
   validate(notificationIdSchema),
   notificationController.markRead,
 );
+notificationRouter.delete("/", notificationController.clearAll);
+notificationRouter.delete(
+  "/:id",
+  validate(notificationIdSchema),
+  notificationController.remove,
+);

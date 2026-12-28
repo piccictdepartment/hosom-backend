@@ -605,11 +605,11 @@ export const sittingService = {
         data: { leaveCount: { increment: 1 }, flagged: true, flagReason: "Left the exam room" },
       });
       void Promise.all([
-        prisma.user.findUnique({ where: { id: paper.createdById }, select: { email: true, firstName: true, lastName: true } }),
-        prisma.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true, email: true } }),
+        prisma.user.findUnique({ where: { id: paper.createdById }, select: { email: true, firstName: true, surname: true } }),
+        prisma.user.findUnique({ where: { id: userId }, select: { firstName: true, surname: true, email: true } }),
       ]).then(([lecturer, studentUser]) => {
         if (!lecturer?.email) return;
-        const studentName = studentUser ? `${studentUser.firstName} ${studentUser.lastName}`.trim() : student.studentNumber ?? "A student";
+        const studentName = studentUser ? `${studentUser.firstName} ${studentUser.surname}`.trim() : student.studentNumber ?? "A student";
         const eventLabel = type === "FULLSCREEN_EXIT" ? "exited fullscreen" : "left exam focus";
         return sendEmail({
           to: lecturer.email,

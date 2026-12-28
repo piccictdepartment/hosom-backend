@@ -16,6 +16,61 @@ import type {
   MaterialMetadataInput,
   UpdateMaterialInput,
 } from "./material.types.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
+import { notifyLater } from "../notifications/notification.service.js";
+import { looksLikeYouTubeUrl, parseYouTubeVideoId, youtubeWatchUrl } from "../../utils/youtube.js";
+
+const MATERIAL_KIND: Partial<Record<MaterialType, string>> = {
+  LESSON: "lesson",
+  COURSE_OUTLINE: "course outline",
+  LECTURE_NOTES: "lecture notes",
+  PDF_DOCUMENT: "document",
+  PRESENTATION: "presentation",
+  VIDEO_LECTURE: "video lecture",
+  RECORDED_CLASS: "recorded class",
+  AUDIO_RESOURCE: "audio resource",
+  READING_MATERIAL: "reading",
+  BOOK: "book",
+  ONLINE_RESOURCE: "online resource",
+};
+
+/** Tells enrolled students new learning material is available (once, when it is first published). */
+async function announceMaterial(material: { id: string; title: string; type: MaterialType; courseId: string }, actorId: string) {
+  const course = await prisma.course.findUnique({ where: { id: material.courseId }, select: { code: true, title: true } });
+  notifyLater(
+    { courseStudents: [material.courseId], except: [actorId] },
+    {
+      title: material.type === "RECORDED_CLASS" ? "Class recording available" : "New learning material",
+      message: `New ${MATERIAL_KIND[material.type] ?? "material"} "${material.title}" was added to ${course ? `${course.code} ${course.title}` : "your course"}.`,
+      entityType: "material",
+      entityId: material.id,
+      href: "/portal/student/learning-space",
+    },
+  );
+}
+
+function resolveYouTubeLesson(
+  url: string | null | undefined,
+  type: MaterialType,
+): { youtubeVideoId: string | null; url: string | null; type: MaterialType } {
+  const videoId = parseYouTubeVideoId(url);
+  if (looksLikeYouTubeUrl(url) && !videoId) {
+    throw new AppError(400, "INVALID_YOUTUBE_URL", "Paste a full YouTube lesson link that includes the video ID");
+  }
+  if (type === "VIDEO_LECTURE" && url && !videoId) {
+    throw new AppError(
+      400,
+      "YOUTUBE_URL_REQUIRED",
+      "Video lectures are hosted on YouTube. Paste a YouTube lesson link instead of uploading or linking another video.",
+    );
+  }
+  if (!videoId) return { youtubeVideoId: null as string | null, url: url ?? null, type };
+  return {
+    youtubeVideoId: videoId,
+    url: youtubeWatchUrl(videoId),
+    type: type === "RECORDED_CLASS" ? type : "VIDEO_LECTURE",
+  };
+}
 
 function assertPublishable(material: {
   type: MaterialType;
@@ -23,6 +78,8 @@ function assertPublishable(material: {
   url: string | null;
   fileName: string | null;
   storageKey: string | null;
+  mimeType?: string | null;
+  youtubeVideoId?: string | null;
   approvedExternal: boolean;
 }) {
   const hasContent = Boolean(
@@ -35,13 +92,25 @@ function assertPublishable(material: {
       "Add lesson text, file metadata, or a resource URL before publishing",
     );
   }
-  if (material.type === "ONLINE_RESOURCE" && !material.approvedExternal) {
+  const youtubeLesson = Boolean(material.youtubeVideoId) || material.type === "VIDEO_LECTURE";
+  if (youtubeLesson && !material.youtubeVideoId && !material.mimeType?.startsWith("video/")) {
+    throw new AppError(
+      400,
+      "YOUTUBE_URL_REQUIRED",
+      "Publish video lectures with a YouTube lesson link. Uploaded lecture videos are not used.",
+    );
+  }
+  if ((material.type === "ONLINE_RESOURCE" || Boolean(material.youtubeVideoId)) && !material.approvedExternal) {
     throw new AppError(
       400,
       "EXTERNAL_APPROVAL_REQUIRED",
       "Confirm external resource review before publishing",
     );
   }
+}
+
+function isUploadedVideo(mimeType: string | null | undefined, fileName: string | null | undefined) {
+  return Boolean(mimeType?.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(fileName ?? ""));
 }
 
 export const materialService = {
@@ -56,16 +125,19 @@ export const materialService = {
       }
     }
 
-    const materialType = input.type ?? "LECTURE_NOTES";
+    const resolved = resolveYouTubeLesson(input.url, input.type ?? "LECTURE_NOTES");
+    const materialType = resolved.type;
     const status = input.status ?? "DRAFT";
 
     if (status === "PUBLISHED") {
       assertPublishable({
         type: materialType,
         body: input.body ?? null,
-        url: input.url ?? null,
+        url: resolved.url,
         fileName: input.fileName ?? null,
         storageKey: input.storageKey ?? null,
+        mimeType: input.mimeType ?? null,
+        youtubeVideoId: resolved.youtubeVideoId,
         approvedExternal: input.approvedExternal ?? false,
       });
     }
@@ -76,7 +148,7 @@ export const materialService = {
         ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         : null;
 
-    return materialRepository.create({
+    const created = await materialRepository.create({
       courseId: input.courseId,
       unitId: input.unitId ?? null,
       createdById: userId,
@@ -86,16 +158,19 @@ export const materialService = {
       type: materialType,
       status,
       order: input.order ?? 1,
-      url: input.url ?? null,
+      url: resolved.url,
       fileName: input.fileName ?? null,
       mimeType: input.mimeType ?? null,
       fileSize: input.fileSize ?? null,
       storageKey: input.storageKey ?? null,
-      allowDownload: input.allowDownload ?? true,
+      allowDownload: resolved.youtubeVideoId ? false : (input.allowDownload ?? true),
       approvedExternal: input.approvedExternal ?? false,
+      youtubeVideoId: resolved.youtubeVideoId,
       publishedAt: status === "PUBLISHED" ? new Date() : null,
       expiresAt,
     });
+    if (status === "PUBLISHED") void announceMaterial(created, userId);
+    return created;
   },
 
   async list(userId: string, role: Role, query: ListMaterialsQuery) {
@@ -199,16 +274,20 @@ export const materialService = {
       }
     }
 
-    const nextType = input.type ?? existing.type;
+    const nextUrl = input.url !== undefined ? input.url : existing.url;
+    const resolved = resolveYouTubeLesson(nextUrl, input.type ?? existing.type);
+    const nextType = resolved.type;
     const nextStatus = input.status ?? existing.status;
 
     if (nextStatus === "PUBLISHED") {
       assertPublishable({
         type: nextType,
         body: input.body !== undefined ? input.body : existing.body,
-        url: input.url !== undefined ? input.url : existing.url,
+        url: resolved.url,
         fileName: input.fileName !== undefined ? input.fileName : existing.fileName,
         storageKey: input.storageKey !== undefined ? input.storageKey : existing.storageKey,
+        mimeType: input.mimeType !== undefined ? input.mimeType : existing.mimeType,
+        youtubeVideoId: resolved.youtubeVideoId ?? (input.url === undefined ? existing.youtubeVideoId : null),
         approvedExternal:
           input.approvedExternal !== undefined ? input.approvedExternal : existing.approvedExternal,
       });
@@ -216,14 +295,28 @@ export const materialService = {
 
     const publishedAt =
       nextStatus === "PUBLISHED" && !existing.publishedAt ? new Date() : existing.publishedAt;
+    const youtubeVideoId =
+      input.url !== undefined ? resolved.youtubeVideoId : (resolved.youtubeVideoId ?? existing.youtubeVideoId);
+    const videoChanged = youtubeVideoId !== existing.youtubeVideoId;
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       ...input,
+      type: nextType,
+      url: input.url !== undefined ? resolved.url : existing.url,
+      youtubeVideoId,
+      ...(resolved.youtubeVideoId ? { allowDownload: false } : {}),
       ...(input.expiresAt !== undefined
         ? { expiresAt: input.expiresAt ? new Date(input.expiresAt) : null }
         : {}),
       publishedAt,
+      ...(videoChanged ? { durationSeconds: null } : {}),
     });
+    if (videoChanged) {
+      await prisma.videoWatchProgress.deleteMany({ where: { materialId: id } });
+      await prisma.materialProgress.deleteMany({ where: { materialId: id } });
+    }
+    if (nextStatus === "PUBLISHED" && !existing.publishedAt) void announceMaterial(updated, userId);
+    return updated;
   },
 
   async updateMetadata(
@@ -237,8 +330,15 @@ export const materialService = {
       throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
+    if (isUploadedVideo(metadata.mimeType, metadata.fileName)) {
+      throw new AppError(
+        400,
+        "YOUTUBE_HOSTING_REQUIRED",
+        "Lecture videos are hosted on YouTube to avoid storage costs. Paste a YouTube lesson link instead of uploading the video file.",
+      );
+    }
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       fileName: metadata.fileName,
       mimeType: metadata.mimeType,
       fileSize: metadata.fileSize,
@@ -246,6 +346,47 @@ export const materialService = {
       ...(metadata.url !== undefined ? { url: metadata.url } : {}),
       ...(metadata.allowDownload !== undefined ? { allowDownload: metadata.allowDownload } : {}),
     });
+    // A replaced file is no longer referenced: remove it, and its now-stale preview, from storage.
+    if (metadata.storageKey !== undefined && existing.storageKey && existing.storageKey !== metadata.storageKey) {
+      await storageService.discard(existing.storageKey);
+      if (existing.thumbnailKey) {
+        await storageService.discard(existing.thumbnailKey);
+        return materialRepository.update(id, { thumbnailKey: null, durationSeconds: null, pageCount: null });
+      }
+    }
+    return updated;
+  },
+
+  /** Saves the preview image (video frame or first PDF page) made in the lecturer's browser. */
+  async setThumbnail(
+    userId: string,
+    role: Role,
+    id: string,
+    thumbnail: { storageKey: string; durationSeconds: number | null; pageCount: number | null },
+  ) {
+    const existing = await materialRepository.findById(id);
+    if (!existing) {
+      throw new AppError(404, "MATERIAL_NOT_FOUND", "Learning material not found");
+    }
+    await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
+    const updated = await materialRepository.update(id, {
+      thumbnailKey: thumbnail.storageKey,
+      ...(thumbnail.durationSeconds !== null ? { durationSeconds: thumbnail.durationSeconds } : {}),
+      ...(thumbnail.pageCount !== null ? { pageCount: thumbnail.pageCount } : {}),
+    });
+    if (existing.thumbnailKey && existing.thumbnailKey !== thumbnail.storageKey) {
+      await storageService.discard(existing.thumbnailKey);
+    }
+    return updated;
+  },
+
+  /** The preview image of a material the user may see (same rules as opening the material). */
+  async getThumbnail(userId: string, role: Role, id: string) {
+    const material = await this.getById(userId, role, id);
+    if (!material.thumbnailKey) {
+      throw new AppError(404, "THUMBNAIL_NOT_FOUND", "This material has no preview image");
+    }
+    return storageService.open(material.thumbnailKey);
   },
 
   async updateStatus(userId: string, role: Role, id: string, status: MaterialStatus) {
@@ -264,11 +405,13 @@ export const materialService = {
         ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         : existing.expiresAt;
 
-    return materialRepository.update(id, {
+    const updated = await materialRepository.update(id, {
       status,
       publishedAt: status === "PUBLISHED" ? existing.publishedAt ?? new Date() : existing.publishedAt,
       expiresAt,
     });
+    if (status === "PUBLISHED" && !existing.publishedAt) void announceMaterial(updated, userId);
+    return updated;
   },
 
   async delete(userId: string, role: Role, id: string) {
@@ -278,6 +421,8 @@ export const materialService = {
     }
     await assertCourseTeachingAccess(userId, role, existing.courseId, ["MEDIA"]);
     await materialRepository.delete(id);
+    await storageService.discard(existing.storageKey ?? existing.url);
+    await storageService.discard(existing.thumbnailKey);
   },
 
   async createUnit(userId: string, role: Role, input: CreateCourseUnitInput) {

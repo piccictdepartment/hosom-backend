@@ -15,7 +15,16 @@ import type {
   AdmissionApprovalDecision,
   IntakeStatus,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
+import {
+  dispatchApplicationNotification,
+  dispatchApplicationNotificationsInBackground,
+  queueApplicationReceivedEmail,
+} from "../../integrations/email/applicationNotification.service.js";
+import { isEmailEnabled } from "../../integrations/email/mailer.js";
+import { notifyAccountCreated, notifyEnrolment } from "../../integrations/email/notifications.js";
+import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
+import { notifyLater } from "../notifications/notification.service.js";
 
 import type {
   CreateIntakeInput,
@@ -192,10 +201,21 @@ export const admissionService = {
       );
     }
 
-    return admissionRepository.updateIntake(id, {
+    const updatedIntake = await admissionRepository.updateIntake(id, {
       status,
       ...(status === "PUBLISHED" ? { publishedAt: new Date() } : {}),
     });
+    if (status !== intake.status && (status === "PUBLISHED" || status === "CLOSED")) {
+      const note = {
+        title: status === "PUBLISHED" ? "Intake open for applications" : "Intake closed",
+        message: status === "PUBLISHED" ? `"${intake.name}" is now published and accepting applications.` : `"${intake.name}" is closed to new applications.`,
+        entityType: "intake",
+        entityId: id,
+      };
+      notifyLater({ roles: ["SECRETARIAT"] }, { ...note, href: "/portal/secretariat/applications" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"] }, { ...note, href: "/portal/head-of-programs/intake-management" });
+    }
+    return updatedIntake;
   },
 
   async listPublicIntakes() {
@@ -326,6 +346,18 @@ export const admissionService = {
       action: "APPLICATION_SUBMITTED",
       notes: "Candidate submitted an admission application",
     });
+
+    notifyLater(
+      { roles: ["SECRETARIAT"] },
+      { title: "New application received", message: `${application.firstName} ${application.surname} submitted application ${application.reference}.`, entityType: "application", entityId: application.id, href: "/portal/secretariat/applications" },
+    );
+
+    // Confirmation email is sent in the background; a mail failure never fails the submission.
+    try {
+      await queueApplicationReceivedEmail(application.id, application.email);
+    } catch (error) {
+      console.error(`Could not queue confirmation email for application ${application.id}`, error);
+    }
 
     return application;
   },
@@ -718,6 +750,11 @@ export const admissionService = {
         },
       });
 
+      notifyLater(
+        { roles: ["HEAD_OF_PROGRAMS"] },
+        { title: "Admissions awaiting approval", message: `Selection batch "${batch.name}" (${batch.selections.length} applicant${batch.selections.length === 1 ? "" : "s"}) was submitted for your approval.`, entityType: "admission-batch", entityId: batchId, href: "/portal/head-of-programs/admission-approvals" },
+      );
+
       for (const selection of batch.selections) {
         await tx.application.update({
           where: { id: selection.applicationId },
@@ -805,6 +842,18 @@ export const admissionService = {
         });
       }
 
+      const verb = input.decision === "APPROVED" ? "approved" : input.decision === "RETURNED" ? "returned for changes" : "rejected";
+      notifyLater(
+        { roles: ["SECRETARIAT"], users: [batch.createdById], except: [approverId] },
+        {
+          title: `Admissions ${verb}`,
+          message: `Head of Programs ${verb} selection batch "${batch.name}".${input.comments ? ` Comment: ${input.comments}` : ""}${input.decision === "APPROVED" ? " You can now finalise admissions." : ""}`,
+          entityType: "admission-batch",
+          entityId: batchId,
+          href: "/portal/secretariat/admissions",
+        },
+      );
+
       return {
         batch: updatedBatch,
         approval,
@@ -871,7 +920,9 @@ export const admissionService = {
       );
     }
 
-    return admissionRepository.transaction(async (tx) => {
+    const admissionNotificationIds: string[] = [];
+
+    const result = await admissionRepository.transaction(async (tx) => {
       const admissions: Array<{ applicationId: string }> = [];
       const applications = await tx.application.findMany({
         where: { id: { in: uniqueIds } },
@@ -942,7 +993,7 @@ export const admissionService = {
           },
         });
         if (!existingNotification) {
-          await tx.applicationNotification.create({
+          const admissionNotification = await tx.applicationNotification.create({
             data: {
               application: { connect: { id: application.id } },
               recipientEmail: application.email,
@@ -950,6 +1001,7 @@ export const admissionService = {
               status: "PENDING",
             },
           });
+          admissionNotificationIds.push(admissionNotification.id);
         }
 
         admissions.push({ applicationId: application.id });
@@ -1006,6 +1058,16 @@ export const admissionService = {
         admissions,
       };
     });
+
+    // Emailed over SMTP once the transaction has committed; failures are retried by the email job.
+    dispatchApplicationNotificationsInBackground(admissionNotificationIds);
+    if (result.admittedCount) {
+      const note = { title: "Applicants admitted", message: `${result.admittedCount} applicant${result.admittedCount === 1 ? " was" : "s were"} admitted from "${batch.name}".`, entityType: "admission-batch", entityId: batchId };
+      notifyLater({ roles: ["SECRETARIAT"] }, { ...note, href: "/portal/secretariat/admissions" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"] }, { ...note, href: "/portal/head-of-programs/admission-approvals" });
+    }
+
+    return result;
   },
 
   async sendAdmissionNotifications(batchId: string) {
@@ -1018,100 +1080,51 @@ export const admissionService = {
       );
     }
 
-    if (!env.RESEND_API_KEY || !env.ADMISSIONS_FROM_EMAIL) {
+    if (!isEmailEnabled()) {
       throw new AppError(
         503,
         "EMAIL_PROVIDER_NOT_CONFIGURED",
-        "Configure RESEND_API_KEY and ADMISSIONS_FROM_EMAIL before sending admission notifications",
+        "Configure SYSTEM_SMTP_HOST before sending admission notifications",
       );
     }
 
+    const where = {
+      notificationType: "ADMISSION_CONFIRMED" as const,
+      application: {
+        is: {
+          status: { in: ["ADMITTED", "READY_FOR_ENROLMENT", "ENROLLED"] as ApplicationStatus[] },
+          selections: { some: { batchId } },
+        },
+      },
+    };
+
     const notifications = await prisma.applicationNotification.findMany({
-      where: {
-        notificationType: "ADMISSION_CONFIRMED",
-        status: { in: ["PENDING", "FAILED"] },
-        application: {
-          is: {
-            status: { in: ["ADMITTED", "READY_FOR_ENROLMENT", "ENROLLED"] },
-            selections: { some: { batchId } },
-          },
-        },
-      },
-      include: {
-        application: {
-          select: {
-            firstName: true,
-            surname: true,
-            reference: true,
-          },
-        },
-      },
+      where: { ...where, status: { in: ["PENDING", "FAILED"] } },
+      select: { id: true },
       orderBy: { createdAt: "asc" },
     });
 
-    let sentCount = 0;
-    const failures: Array<{ applicationReference: string; reason: string }> = [];
-
     for (const notification of notifications) {
-      const name = `${notification.application.firstName} ${notification.application.surname}`;
-
-      try {
-        const response = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.RESEND_API_KEY}`,
-            "Content-Type": "application/json",
-            "Idempotency-Key": notification.id,
-          },
-          body: JSON.stringify({
-            from: env.ADMISSIONS_FROM_EMAIL,
-            to: [notification.recipientEmail],
-            subject: "Admission confirmed",
-            text: `Dear ${name}, your admission has been confirmed. Application reference: ${notification.application.reference}. Please contact the Secretariat for enrolment information.`,
-            html: `<p>Dear ${escapeHtml(name)},</p><p>Your admission has been confirmed.</p><p>Application reference: <strong>${escapeHtml(notification.application.reference)}</strong></p><p>Please contact the Secretariat for enrolment information.</p>`,
-          }),
-        });
-        const providerResult = (await response.json().catch(() => null)) as
-          | { message?: string; error?: { message?: string } }
-          | null;
-        if (!response.ok) {
-          throw new Error(
-            providerResult?.message ??
-              providerResult?.error?.message ??
-              `Resend returned HTTP ${response.status}`,
-          );
-        }
-
-        await prisma.applicationNotification.update({
-          where: { id: notification.id },
-          data: {
-            status: "SENT",
-            attempts: { increment: 1 },
-            failureReason: null,
-            sentAt: new Date(),
-          },
-        });
-        sentCount += 1;
-      } catch (error) {
-        const reason =
-          error instanceof Error ? error.message : "Email delivery failed";
-        await prisma.applicationNotification.update({
-          where: { id: notification.id },
-          data: {
-            status: "FAILED",
-            attempts: { increment: 1 },
-            failureReason: reason,
-          },
-        });
-        failures.push({
-          applicationReference: notification.application.reference,
-          reason,
-        });
-      }
+      await dispatchApplicationNotification(notification.id);
     }
 
+    const outcomes = await prisma.applicationNotification.findMany({
+      where: { id: { in: notifications.map((notification) => notification.id) } },
+      select: {
+        status: true,
+        failureReason: true,
+        application: { select: { reference: true } },
+      },
+    });
+    const failures = outcomes
+      .filter((outcome) => outcome.status !== "SENT")
+      .map((outcome) => ({
+        applicationReference: outcome.application.reference,
+        reason: outcome.failureReason ?? "Email delivery failed",
+      }));
+
     return {
-      sentCount,
+      sentCount: outcomes.length - failures.length,
       failedCount: failures.length,
       failures,
     };
@@ -1171,6 +1184,12 @@ export const admissionService = {
           },
         });
       }
+      if (toForward.length) {
+        notifyLater(
+          { roles: ["SECRETARIAT"] },
+          { title: "Ready for enrolment", message: `${toForward.length} admitted applicant${toForward.length === 1 ? " is" : "s are"} ready to be enrolled from "${batch.name}".`, entityType: "admission-batch", entityId: batchId, href: "/portal/secretariat/enrolment" },
+        );
+      }
       return { forwardedCount: toForward.length };
     });
   },
@@ -1182,8 +1201,10 @@ export const admissionService = {
 
   async enrolApplications(applicationIds: string[], actorId: string) {
     const uniqueIds = [...new Set(applicationIds)];
+    const enrolmentEmails: Array<{ studentId: string; academicPeriodId: string; programId: string }> = [];
+    const newAccounts: Array<{ userId: string; password: string }> = [];
 
-    return admissionRepository.transaction(async (tx) => {
+    const result = await admissionRepository.transaction(async (tx) => {
       const applications = await tx.application.findMany({
         where: {
           id: {
@@ -1194,15 +1215,15 @@ export const admissionService = {
           student: true,
           intakeProgram: {
             include: {
+              intake: {
+                select: {
+                  name: true,
+                },
+              },
               program: {
                 select: {
                   name: true,
                   referenceProgramId: true,
-                },
-              },
-              intake: {
-                select: {
-                  name: true,
                 },
               },
             },
@@ -1259,7 +1280,8 @@ export const admissionService = {
             );
           }
           if (!user) {
-            const temporaryPassword = randomBytes(32).toString("base64url");
+            // Emailed to the student (with their student number) once the transaction commits.
+            const temporaryPassword = generateTemporaryPassword();
             const passwordHash = await hashPassword(temporaryPassword);
             user = await tx.user.create({
               data: {
@@ -1273,6 +1295,7 @@ export const admissionService = {
                 isActive: true,
               },
             });
+            newAccounts.push({ userId: user.id, password: temporaryPassword });
           }
 
           const existingStudentForUser = await tx.student.findUnique({
@@ -1341,6 +1364,12 @@ export const admissionService = {
             academicPeriodId: targetPeriod.id,
           });
 
+          enrolmentEmails.push({
+            studentId: student.id,
+            programId,
+            academicPeriodId: targetPeriod.id,
+          });
+
           const periodCourses = await tx.course.findMany({
             where: {
               programId,
@@ -1369,7 +1398,7 @@ export const admissionService = {
             if (toCreate.length > 0) {
               await tx.enrollment.createMany({
                 data: toCreate.map((c) => ({
-                  studentId: application.student!.id,
+                  studentId: student.id,
                   courseId: c.id,
                   academicPeriodId: targetPeriod.id,
                   programEnrollmentId: programEnrollment.id,
@@ -1410,6 +1439,43 @@ export const admissionService = {
         applications: enrolled,
       };
     });
+
+    if (newAccounts.length > 0) {
+      const students = await prisma.student.findMany({
+        where: { userId: { in: newAccounts.map((account) => account.userId) } },
+        select: {
+          userId: true,
+          studentNumber: true,
+          user: { select: { email: true, firstName: true, surname: true } },
+        },
+      });
+      for (const student of students) {
+        const account = newAccounts.find((item) => item.userId === student.userId);
+        if (!account) continue;
+        notifyAccountCreated({
+          email: student.user.email,
+          firstName: student.user.firstName,
+          surname: student.user.surname,
+          role: "STUDENT",
+          password: account.password,
+          studentNumber: student.studentNumber,
+        });
+      }
+    }
+    for (const enrolment of enrolmentEmails) notifyEnrolment(enrolment);
+
+    if (result.enrolledCount) {
+      const studentUsers = await prisma.student.findMany({ where: { id: { in: result.applications.map((row) => row.studentId) } }, select: { userId: true } });
+      notifyLater(
+        { users: studentUsers.map((row) => row.userId) },
+        { title: "Welcome to HOSOM", message: "You have been enrolled as a student. Your courses, timetable and fees are now available in your portal.", entityType: "student", href: "/portal/student/overview" },
+      );
+      const note = { title: "New students enrolled", message: `${result.enrolledCount} new student${result.enrolledCount === 1 ? " was" : "s were"} enrolled by the Secretariat.`, entityType: "student" };
+      notifyLater({ roles: ["FINANCE"], except: [actorId] }, { ...note, message: `${note.message} Check their fee accounts.`, href: "/portal/finance/fee-accounts" });
+      notifyLater({ roles: ["HEAD_OF_PROGRAMS"], except: [actorId] }, { ...note, href: "/portal/head-of-programs/enrolment-monitoring" });
+    }
+
+    return result;
   },
 
   async uploadApplicationDocument(
@@ -1441,7 +1507,7 @@ export const admissionService = {
       );
     }
 
-    const stored = await localStorageService.saveFile(file, "admissions");
+    const stored = await storageService.saveFile(file, "admissions");
 
     const document = await admissionRepository.createApplicationDocument({
       application: { connect: { id: application.id } },
@@ -1484,8 +1550,8 @@ export const admissionService = {
     if (!doc) {
       throw new AppError(404, "DOCUMENT_NOT_FOUND", "Application document not found");
     }
-    const fullPath = await localStorageService.getReadableFilePath(doc.storageKey);
-    return { document: doc, fullPath };
+    const stored = await storageService.open(doc.storageKey);
+    return { document: doc, stored };
   },
 
   async deleteApplicationDocument(applicationId: string, documentId: string) {
@@ -1495,7 +1561,7 @@ export const admissionService = {
     }
     await admissionRepository.deleteApplicationDocument(doc.id);
     try {
-      await localStorageService.deleteFile(doc.storageKey);
+      await storageService.deleteFile(doc.storageKey);
     } catch (error) {
       if (!(error instanceof AppError && error.code === "FILE_NOT_FOUND")) {
         throw error;

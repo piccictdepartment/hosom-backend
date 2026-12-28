@@ -1,3 +1,4 @@
+import { notifyLater } from "../notifications/notification.service.js";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "../../config/database.js";
 import { env } from "../../config/env.js";
@@ -6,6 +7,7 @@ import { issueToken, parseJwtExpiresMs } from "../../core/security/jwt.js";
 import { comparePassword, hashPassword } from "../../core/security/password.js";
 import type { Role } from "../../generated/prisma/client.js";
 import { userRepository } from "../users/user.repository.js";
+import { assertNotLockedOut, recordSignIn } from "../audit-logs/audit.service.js";
 import type {
   AuthSessionContext,
   ChangePasswordInput,
@@ -62,19 +64,26 @@ export const authService = {
   },
 
   async login(input: LoginInput, ctx?: AuthSessionContext) {
+    await assertNotLockedOut(input.email);
+
     const user = await userRepository.findByEmailWithCredentials(input.email);
     if (!user) {
+      recordSignIn("FAILURE", input.email, ctx, null, "Failed sign-in · unknown email");
       throw new AppError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
     }
 
     const valid = await comparePassword(input.password, user.passwordHash);
     if (!valid) {
+      recordSignIn("FAILURE", input.email, ctx, user, "Failed sign-in · wrong password");
       throw new AppError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
     }
 
     if (!user.isActive) {
+      recordSignIn("DENIED", input.email, ctx, user, "Sign-in blocked · account inactive");
       throw new AppError(403, "ACCOUNT_INACTIVE", "Your account has been deactivated");
     }
+
+    recordSignIn("SUCCESS", input.email, ctx, user);
 
     const now = new Date();
     await userRepository.updateLoggedInAt(user.id, now);
@@ -171,6 +180,7 @@ export const authService = {
         data: { revokedAt: new Date() },
       }),
     ]);
+    notifyLater({ users: [userId] }, { title: "Password changed", message: "Your password was changed and your other sessions were signed out. If this wasn't you, contact the system administrator.", entityType: "user", entityId: userId });
   },
 
   async forgotPassword(email: string) {
@@ -242,6 +252,7 @@ export const authService = {
       }),
     ]);
 
+    notifyLater({ users: [resetRecord.userId] }, { title: "Password reset", message: "Your password was reset using a reset link. If this wasn't you, contact the system administrator.", entityType: "user", entityId: resetRecord.userId });
     return { message: "Password has been reset successfully." };
   },
 };

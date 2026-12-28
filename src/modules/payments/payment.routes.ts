@@ -4,8 +4,12 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { validate } from "../../middleware/validate.js";
 import { feeController } from "./fee.controller.js";
+import { uploadDocumentFile } from "../../middleware/upload.js";
 import {
   createBulkStudentFeeSchema,
+  approveFeePaymentSchema,
+  rejectFeePaymentSchema,
+  submitStudentPaymentSchema,
   createFeePaymentSchema,
   createFeeStructureSchema,
   feeStructureIdSchema,
@@ -23,6 +27,16 @@ paymentRouter.get(
   authenticate,
   authorize("STUDENT"),
   feeController.listMyAccounts,
+);
+
+// Student pays by bank / Airtel Money / TNM Mpamba and uploads proof for Finance to verify.
+paymentRouter.post(
+  "/my-fee-accounts/:id/payments",
+  authenticate,
+  authorize("STUDENT"),
+  uploadDocumentFile("file"),
+  validate(submitStudentPaymentSchema),
+  feeController.submitStudentPayment,
 );
 
 // All fee-management operations are restricted to Finance officers.
@@ -89,6 +103,18 @@ paymentRouter.get(
   "/",
   validate(listFeePaymentsSchema),
   feeController.listPayments,
+);
+
+paymentRouter.post(
+  "/:paymentId/approve",
+  validate(approveFeePaymentSchema),
+  feeController.approveStudentPayment,
+);
+
+paymentRouter.post(
+  "/:paymentId/reject",
+  validate(rejectFeePaymentSchema),
+  feeController.rejectStudentPayment,
 );
 
 paymentRouter.post(

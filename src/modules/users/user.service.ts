@@ -1,10 +1,13 @@
 
+import { notifyLater } from "../notifications/notification.service.js";
 import { randomBytes } from "node:crypto";
 import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../core/errors/AppError.js";
 import { hashPassword } from "../../core/security/password.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
+import { generateTemporaryPassword } from "../../core/security/temporaryPassword.js";
+import { notifyAccountCreated } from "../../integrations/email/notifications.js";
 import { safeUserSelect, userRepository } from "./user.repository.js";
 import type {
   ListUsersInput,
@@ -179,7 +182,7 @@ export const userService = {
       select: { profileImageStorageKey: true },
     });
     if (!existing) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
-    const stored = await localStorageService.saveFile(file, "general");
+    const stored = await storageService.saveFile(file, "general");
     let updated;
     try {
       updated = await prisma.user.update({
@@ -193,7 +196,7 @@ export const userService = {
       });
     } catch (error) {
       try {
-        await localStorageService.deleteFile(stored.storageKey);
+        await storageService.deleteFile(stored.storageKey);
       } catch (cleanupError) {
         console.error("Could not remove unreferenced profile image", cleanupError);
       }
@@ -201,7 +204,7 @@ export const userService = {
     }
     if (existing.profileImageStorageKey) {
       try {
-        await localStorageService.deleteFile(existing.profileImageStorageKey);
+        await storageService.deleteFile(existing.profileImageStorageKey);
       } catch (error) {
         console.error("Could not remove replaced profile image", error);
       }
@@ -222,9 +225,9 @@ export const userService = {
     if (!user.profileImageStorageKey || !user.profileImageMimeType) {
       throw new AppError(404, "PROFILE_IMAGE_NOT_FOUND", "No profile image has been uploaded.");
     }
-    const fullPath = await localStorageService.getReadableFilePath(user.profileImageStorageKey);
+    const stored = await storageService.open(user.profileImageStorageKey);
     return {
-      fullPath,
+      stored,
       originalName: user.profileImageName ?? "profile-image",
       mimeType: user.profileImageMimeType,
     };
@@ -237,16 +240,27 @@ export const userService = {
     } = input;
 
     // Generate a temporary password when none is supplied.
-    const passwordToHash =
-      password ?? randomBytes(16).toString("hex");
+    const passwordToHash = password ?? generateTemporaryPassword();
 
     const passwordHash = await hashPassword(passwordToHash);
 
     try {
-      return await userRepository.create({
+      const user = await userRepository.create({
         ...userData,
         passwordHash,
       });
+
+      // Issue the login details to the new user's mailbox.
+      notifyAccountCreated({
+        email: user.email,
+        firstName: user.firstName,
+        surname: user.surname,
+        role: user.role,
+        password: passwordToHash,
+      });
+      notifyLater({ users: [user.id] }, { title: "Welcome to HOSOM", message: "Your account is ready. Please change your temporary password from My Profile.", entityType: "user", entityId: user.id });
+
+      return user;
     } catch (error) {
       if (
         typeof error === "object" &&
@@ -305,7 +319,14 @@ export const userService = {
     }
 
     try {
-      return await userRepository.update(id, input);
+      const updated = await userRepository.update(id, input);
+      if (input.role && input.role !== existing.role) {
+        notifyLater({ users: [id] }, { title: "Your role changed", message: `Your account role was changed to ${input.role.replaceAll("_", " ").toLowerCase()}. Sign out and back in to see your new workspace.`, entityType: "user", entityId: id });
+      }
+      if (input.isActive === true && existing.isActive === false) {
+        notifyLater({ users: [id] }, { title: "Account reactivated", message: "Your account has been reactivated.", entityType: "user", entityId: id });
+      }
+      return updated;
     } catch (error) {
       if (
         typeof error === "object" &&

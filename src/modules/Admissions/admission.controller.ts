@@ -28,6 +28,7 @@ import type {
   uploadApplicationDocumentSchema,
   applicationDocumentParamSchema,
 } from "./admission.validation.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 // --------------------------------------------------
 // INTAKES
@@ -338,7 +339,7 @@ const downloadApplicationDocument: RequestHandler = async (_req, res) => {
     typeof applicationDocumentParamSchema
   >;
 
-  const { document, fullPath } = await admissionService.getApplicationDocumentFile(
+  const { document, stored } = await admissionService.getApplicationDocumentFile(
     params.applicationId,
     params.documentId,
   );
@@ -347,7 +348,7 @@ const downloadApplicationDocument: RequestHandler = async (_req, res) => {
     "Content-Disposition",
     `inline; filename="${encodeURIComponent(document.originalName)}"`,
   );
-  res.sendFile(fullPath);
+  await storageService.send(res, stored);
 };
 
 const deleteApplicationDocument: RequestHandler = async (_req, res) => {

@@ -6,7 +6,8 @@ import type {
   FinanceReportCategory,
   Prisma,
 } from "../../generated/prisma/client.js";
-import { localStorageService } from "../../integrations/storage/localStorage.service.js";
+import { feeService } from "../payments/fee.service.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 type Period = { from?: string; to?: string };
 
@@ -76,7 +77,7 @@ export async function createDocument(
   file: Express.Multer.File,
   uploadedById: string,
 ) {
-  const stored = await localStorageService.saveFile(file, "finance");
+  const stored = await storageService.saveFile(file, "finance");
   try {
     return await prisma.financeDocument.create({
       data: {
@@ -96,7 +97,7 @@ export async function createDocument(
       },
     });
   } catch (error) {
-    await localStorageService.deleteFile(stored.storageKey);
+    await storageService.deleteFile(stored.storageKey);
     throw error;
   }
 }
@@ -131,8 +132,8 @@ export async function getDocumentFile(id: string) {
   if (!document) {
     throw new AppError(404, "FINANCE_DOCUMENT_NOT_FOUND", "Finance document not found");
   }
-  const fullPath = await localStorageService.getReadableFilePath(document.storageKey);
-  return { ...document, fullPath };
+  const stored = await storageService.open(document.storageKey);
+  return { ...document, stored };
 }
 
 async function buildReport(category: FinanceReportCategory, period: Period) {
@@ -140,6 +141,7 @@ async function buildReport(category: FinanceReportCategory, period: Period) {
   const paidAt = createdAt;
 
   if (category === "BALANCES") {
+    await feeService.refreshOverdueAccounts();
     const groups = await prisma.studentFeeAccount.groupBy({
       by: ["status"],
       where: createdAt ? { createdAt } : {},

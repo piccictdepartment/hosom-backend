@@ -11,7 +11,8 @@
     "build": "prisma generate && tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "prisma generate && node scripts/sync-test-db.mjs && tsx --test tests/integration/flonicah.modules.test.ts",
+    "test:unit": "tsx --test tests/unit/youtube.watch.test.ts tests/unit/course.periods.test.ts tests/unit/grading.weights.test.ts tests/unit/answer.lines.test.ts tests/unit/sitting.lock.test.ts",
+    "test": "prisma generate && npm run test:unit && node scripts/sync-test-db.mjs && tsx --test tests/integration/*.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
@@ -19,12 +20,15 @@
     "db:clean": "tsx -e \"import { prisma } from './src/config/database.ts'; Promise.all([prisma.student.deleteMany(), prisma.user.deleteMany()]).then(() => { console.log('Database cleared.'); process.exit(0); });\"",
     "db:sync": "prisma db push && prisma generate",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:programs-courses": "tsx prisma/seed-programs-courses.ts",
     "db:test:sync": "node scripts/sync-test-db.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0",
     "@prisma/adapter-mariadb": "7.10.0",
     "@prisma/client": "7.10.0",
     "bcryptjs": "^3.0.3",
@@ -35,6 +39,8 @@
     "helmet": "^8.1.0",
     "jose": "^6.2.18",
     "multer": "^2.5.0",
+    "nodemailer": "^10.6.5",
+    "ws": "^8.23.4",
     "zod": "4.3.6"
   },
   "devDependencies": {
@@ -42,7 +48,9 @@
     "@types/express": "^5.0.0",
     "@types/multer": "^2.3.0",
     "@types/node": "^22.0.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "^6.0.3",
+    "@types/ws": "^8.18.2",
     "prisma": "7.10.0",
     "supertest": "^7.1.0",
     "tsx": "^4.20.0",

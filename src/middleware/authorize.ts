@@ -2,8 +2,11 @@ import type { RequestHandler } from "express";
 import type { Role } from "../generated/prisma/client.js";
 import { AppError } from "../core/errors/AppError.js";
 
+/** Tag read by the permission matrix to report which roles a route allows. */
+export const ALLOWED_ROLES = Symbol.for("hosom.allowedRoles");
+
 export function authorize(...roles: Role[]): RequestHandler {
-  return (req, _res, next) => {
+  const handler: RequestHandler = (req, _res, next) => {
     if (!req.user) {
       return next(new AppError(401, "MISSING_TOKEN", "Authentication required"));
     }
@@ -12,4 +15,6 @@ export function authorize(...roles: Role[]): RequestHandler {
     }
     next();
   };
+  Object.defineProperty(handler, ALLOWED_ROLES, { value: roles });
+  return handler;
 }

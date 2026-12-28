@@ -3,6 +3,7 @@ import type { z } from "zod";
 import { sendSuccess } from "../../core/responses/ApiResponse.js";
 import * as archiveService from "./archive.service.js";
 import type { archiveDownloadSchema, listArchiveSchema } from "./archive.validation.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const list: RequestHandler = async (req, res) => {
   const { query } = res.locals.validated as z.infer<typeof listArchiveSchema>;
@@ -17,7 +18,7 @@ const download: RequestHandler = async (req, res) => {
     "Content-Disposition",
     `attachment; filename="${encodeURIComponent(file.originalName)}"`,
   );
-  res.sendFile(file.fullPath);
+  await storageService.send(res, file.stored);
 };
 
 export const archiveController = { list, download };

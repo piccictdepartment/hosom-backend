@@ -3,6 +3,7 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { validate } from "../../middleware/validate.js";
 import { notificationController } from "./notification.controller.js";
 import {
+  markNotificationsForPathsSchema,
   notificationIdSchema,
   notificationListSchema,
 } from "./notification.validation.js";
@@ -16,7 +17,13 @@ notificationRouter.get(
   notificationController.list,
 );
 notificationRouter.get("/unread-count", notificationController.unreadCount);
+notificationRouter.get("/nav-badges", notificationController.navBadges);
 notificationRouter.post("/read-all", notificationController.markAllRead);
+notificationRouter.post(
+  "/read-for-paths",
+  validate(markNotificationsForPathsSchema),
+  notificationController.markReadForPaths,
+);
 notificationRouter.patch(
   "/:id/read",
   validate(notificationIdSchema),

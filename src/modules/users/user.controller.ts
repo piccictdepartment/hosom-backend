@@ -12,6 +12,7 @@ import type {
   updateUserSchema,
   updateMyProfileSchema,
 } from "./user.validation.js";
+import { storageService } from "../../integrations/storage/storage.service.js";
 
 const getMyProfile: RequestHandler = async (req, res) => {
   const user = await userService.getById(req.user!.id);
@@ -32,7 +33,7 @@ const uploadMyProfileImage: RequestHandler = async (req, res) => {
 const getMyProfileImage: RequestHandler = async (req, res) => {
   const image = await userService.getMyProfileImage(req.user!.id);
   res.type(image.mimeType).setHeader("Cache-Control", "private, no-store");
-  res.sendFile(image.fullPath);
+  await storageService.send(res, image.stored);
 };
 
 const create: RequestHandler = async (_req, res) => {

@@ -23,11 +23,13 @@ export const GENERAL_UPLOAD_MIME_TYPES = new Set([
   "video/mp4",
 ]);
 
-function createMulterUpload(allowedMimeTypes: Set<string>, maxFiles = 1) {
+export const IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function createMulterUpload(allowedMimeTypes: Set<string>, maxFiles = 1, maxBytes = env.UPLOAD_MAX_FILE_SIZE_BYTES) {
   return multer({
     storage: multer.memoryStorage(),
     limits: {
-      fileSize: env.UPLOAD_MAX_FILE_SIZE_BYTES,
+      fileSize: maxBytes,
       files: maxFiles,
     },
     fileFilter: (_req, file, callback) => {
@@ -49,6 +51,12 @@ function createMulterUpload(allowedMimeTypes: Set<string>, maxFiles = 1) {
 const generalUploader = createMulterUpload(GENERAL_UPLOAD_MIME_TYPES);
 const documentUploader = createMulterUpload(DOCUMENT_MIME_TYPES);
 const recordDocumentsUploader = createMulterUpload(GENERAL_UPLOAD_MIME_TYPES, 10);
+const thumbnailUploader = createMulterUpload(IMAGE_MIME_TYPES, 1, 2 * 1024 * 1024);
+
+/** Middleware for a small preview image (thumbnails), at most 2 MB. */
+export function uploadThumbnailImage(fieldName = "file"): RequestHandler {
+  return thumbnailUploader.single(fieldName);
+}
 
 /** Middleware for uploading a single general/course/assignment file under `fieldName`. */
 export function uploadSingleFile(fieldName = "file"): RequestHandler {

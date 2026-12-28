@@ -10,6 +10,7 @@ import {
   headOfHosomReviewSchema,
   listRecordsSchema,
   keepRecordDocumentSchema,
+  recordDocumentIdSchema,
   recordIdSchema,
   sendRecordSchema,
   updateRecordSchema,
@@ -19,6 +20,7 @@ export const recordRouter = Router();
 
 recordRouter.get('/kept-documents', authenticate, authorize('ADMINISTRATION'), recordController.listKeptDocuments);
 recordRouter.post('/:id/documents/:documentId/keep', authenticate, authorize('ADMINISTRATION'), validate(keepRecordDocumentSchema), recordController.keepDocument);
+recordRouter.get('/documents/:documentId/versions', authenticate, authorize('ADMINISTRATION'), validate(recordDocumentIdSchema), recordController.listDocumentVersions);
 
 recordRouter.get(
   "/",

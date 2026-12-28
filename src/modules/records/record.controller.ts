@@ -8,6 +8,7 @@ import type {
   headOfHosomReviewSchema,
   listRecordsSchema,
   keepRecordDocumentSchema,
+  recordDocumentIdSchema,
   recordIdSchema,
   sendRecordSchema,
   updateRecordSchema,
@@ -39,6 +40,11 @@ const listKeptDocuments: RequestHandler = async (req, res) => {
 const keepDocument: RequestHandler = async (req, res) => {
   const { params } = res.locals.validated as z.infer<typeof keepRecordDocumentSchema>;
   sendSuccess(res, await recordService.keepDocument(params.id, params.documentId, req.user!.id));
+};
+
+const listDocumentVersions: RequestHandler = async (req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof recordDocumentIdSchema>;
+  sendSuccess(res, await recordService.listDocumentVersions(params.documentId, req.user!.id));
 };
 
 const update: RequestHandler = async (req, res) => {
@@ -92,6 +98,7 @@ const directorReview: RequestHandler = async (req, res) => {
 export const recordController = {
   listKeptDocuments,
   keepDocument,
+  listDocumentVersions,
   create,
   list,
   getById,

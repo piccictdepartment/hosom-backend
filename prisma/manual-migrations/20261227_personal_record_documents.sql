@@ -1,6 +1,6 @@
 CREATE TABLE `record_document_keeps` (
-  `document_id` VARCHAR(36) NOT NULL,
-  `user_id` VARCHAR(191) NOT NULL,
+  `document_id` VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `user_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `kept_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`document_id`, `user_id`),
   INDEX `record_document_keeps_user_id_kept_at_idx` (`user_id`, `kept_at`),

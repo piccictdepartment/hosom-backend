@@ -174,7 +174,7 @@ export async function getRecordById(id: string) {
 export async function listKeptDocuments(userId: string) {
   const keeps = await prisma.recordDocumentKeep.findMany({
     where: { userId },
-    include: { document: { include: { record: { select: { id: true, title: true, category: true, otherCategory: true } } } } },
+    include: { document: { include: { record: { select: { id: true, title: true, category: true, otherCategory: true, status: true } } } } },
     orderBy: { keptAt: 'desc' },
   });
   return keeps.map((keep) => ({ ...keep.document, keptAt: keep.keptAt }));
@@ -192,6 +192,34 @@ export async function keepDocument(recordId: string, documentId: string, userId:
     prisma.recordDocument.update({ where: { id: documentId }, data: { kept: true } }),
   ]);
   return { kept: true };
+}
+
+const docxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+async function editableDocx(documentId: string, userId: string) {
+  const document = await prisma.recordDocument.findUnique({
+    where: { id: documentId },
+    include: {
+      record: { select: { status: true } },
+      keeps: { where: { userId }, select: { userId: true } },
+    },
+  });
+  if (!document || (!document.recordId && document.keeps.length === 0)) {
+    throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
+  }
+  if (document.mimeType !== docxMime || !document.originalName.toLowerCase().endsWith(".docx")) {
+    throw new AppError(400, "NOT_DOCX", "Only DOCX documents can be edited here");
+  }
+  return document;
+}
+
+export async function listDocumentVersions(documentId: string, userId: string) {
+  await editableDocx(documentId, userId);
+  return prisma.recordDocumentVersion.findMany({
+    where: { documentId },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, fileUrl: true, sizeBytes: true, editedById: true, createdAt: true },
+  });
 }
 
 export interface UpdateRecordInput {
@@ -272,14 +300,14 @@ export async function deleteRecord(id: string) {
     if (!existing) throw new AppError(404, "RECORD_NOT_FOUND", "Record not found");
     // Detach retained files before deleting the record and its remaining attachments.
     await tx.recordDocument.updateMany({ where: { recordId: id, kept: true }, data: { recordId: null, sourceTitle: existing.title } });
-    const removed = await tx.recordDocument.findMany({ where: { recordId: id }, select: { storageKey: true } });
+    const removed = await tx.recordDocument.findMany({ where: { recordId: id }, select: { storageKey: true, versions: { select: { storageKey: true } } } });
     await tx.recordDocument.deleteMany({ where: { recordId: id } });
     await tx.record.delete({ where: { id } });
-    return removed;
+    return removed.flatMap((doc) => [doc.storageKey, ...doc.versions.map((version) => version.storageKey)]);
   });
 
   await Promise.allSettled(
-    removedDocuments.map((doc) => storageService.deleteFile(doc.storageKey)),
+    removedDocuments.map((storageKey) => storageService.deleteFile(storageKey)),
   );
 
   return { deleted: true, id };

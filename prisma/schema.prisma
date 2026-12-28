@@ -1170,10 +1170,25 @@ model RecordDocument {
   sizeBytes    Int      @map("size_bytes")
   kept         Boolean  @default(false)
   keeps        RecordDocumentKeep[]
+  versions     RecordDocumentVersion[]
   createdAt    DateTime @default(now()) @map("created_at")
 
   @@index([recordId])
   @@map("record_documents")
+}
+
+model RecordDocumentVersion {
+  id           String         @id @default(uuid()) @db.VarChar(36)
+  documentId   String         @map("document_id") @db.VarChar(36)
+  document     RecordDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  storageKey   String         @map("storage_key") @db.VarChar(500)
+  fileUrl      String         @map("file_url") @db.VarChar(500)
+  sizeBytes    Int            @map("size_bytes")
+  editedById   String?        @map("edited_by_id")
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  @@index([documentId, createdAt])
+  @@map("record_document_versions")
 }
 
 model RecordDocumentKeep {

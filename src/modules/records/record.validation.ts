@@ -94,6 +94,10 @@ export const keepRecordDocumentSchema = z.object({
   }),
 });
 
+export const recordDocumentIdSchema = z.object({
+  params: z.object({ documentId: z.string().uuid("Invalid document ID") }),
+});
+
 export const updateRecordSchema = z.object({
   params: z.object({
     id: z.string().uuid("Invalid record ID"),

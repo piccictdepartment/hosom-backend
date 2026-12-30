@@ -8,10 +8,10 @@ import type {
   announcementListSchema,
   createAnnouncementSchema,
   createEventSchema,
-  eventFinanceReviewSchema,
+  updateEventSchema,
+  eventAttachmentSchema,
   eventIdSchema,
   eventListSchema,
-  eventReviewSchema,
   eventStatusSchema,
   eventPaymentReceiptSchema,
   recipientSearchSchema,
@@ -74,39 +74,29 @@ const createEvent: RequestHandler = async (req, res) => {
   sendSuccess(res, await communicationService.createEvent(body, req.user!.id), 201);
 };
 
-const submitEvent: RequestHandler = async (req, res) => {
+const updateEvent: RequestHandler = async (req, res) => {
+  const { params, body } = res.locals.validated as z.infer<typeof updateEventSchema>;
+  sendSuccess(res, await communicationService.updateEvent(params.id, body, req.user!.id, req.user!.role));
+};
+
+const addEventAttachment: RequestHandler = async (req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof eventIdSchema>;
+  sendSuccess(res, await communicationService.addEventAttachment(params.id, req.user!.id, req.user!.role, req.file), 201);
+};
+
+const downloadEventAttachment: RequestHandler = async (req, res) => {
+  const { params } = res.locals.validated as z.infer<typeof eventAttachmentSchema>;
+  const file = await communicationService.getEventAttachment(params.id, params.attachmentId, req.user!.id, req.user!.role);
+  const safeName = file.originalName.replace(/["\r\n]/g, "");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
+  await storageService.send(res, file.stored);
+};
+
+const scheduleEvent: RequestHandler = async (req, res) => {
   const { params } = res.locals.validated as z.infer<typeof eventIdSchema>;
   sendSuccess(
     res,
-    await communicationService.submitEvent(params.id, req.user!.id, req.user!.role),
-  );
-};
-
-const directorReview: RequestHandler = async (req, res) => {
-  const { params, body } = res.locals.validated as z.infer<typeof eventReviewSchema>;
-  sendSuccess(
-    res,
-    await communicationService.reviewEventByDirector(
-      params.id,
-      req.user!.id,
-      req.user!.role,
-      body.action,
-      body.note,
-    ),
-  );
-};
-
-const financeReview: RequestHandler = async (req, res) => {
-  const { params, body } = res.locals.validated as z.infer<typeof eventFinanceReviewSchema>;
-  sendSuccess(
-    res,
-    await communicationService.reviewEventByFinance(
-      params.id,
-      req.user!.id,
-      req.user!.role,
-      body.action,
-      body.note,
-    ),
+    await communicationService.scheduleEvent(params.id, req.user!.id, req.user!.role),
   );
 };
 
@@ -158,9 +148,10 @@ export const communicationController = {
   createFromRequisition,
   listEvents,
   createEvent,
-  submitEvent,
-  directorReview,
-  financeReview,
+  updateEvent,
+  addEventAttachment,
+  downloadEventAttachment,
+  scheduleEvent,
   recordPayment,
   downloadEventReceipt,
   updateEventStatus,

@@ -9,11 +9,11 @@ import {
   announcementListSchema,
   createAnnouncementSchema,
   createEventSchema,
-  eventFinanceReviewSchema,
+  updateEventSchema,
+  eventAttachmentSchema,
   eventIdSchema,
   eventListSchema,
   eventPaymentReceiptSchema,
-  eventReviewSchema,
   eventStatusSchema,
   recipientSearchSchema,
   recordEventPaymentSchema,
@@ -25,7 +25,7 @@ communicationRouter.use(authenticate);
 
 communicationRouter.get(
   "/recipients",
-  authorize("SECRETARIAT", "ADMINISTRATION", "FINANCE", "SYSTEM_ADMIN"),
+  authorize("SECRETARIAT", "ADMINISTRATION", "FINANCE", "SYSTEM_ADMIN", "DIRECTOR", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"),
   validate(recipientSearchSchema),
   communicationController.recipients,
 );
@@ -66,27 +66,23 @@ communicationRouter.get(
 );
 communicationRouter.post(
   "/events",
-  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"),
+  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN", "DIRECTOR", "FINANCE", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"),
   validate(createEventSchema),
   communicationController.createEvent,
 );
+communicationRouter.patch(
+  "/events/:id",
+  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN", "DIRECTOR", "FINANCE", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"),
+  validate(updateEventSchema),
+  communicationController.updateEvent,
+);
+communicationRouter.post("/events/:id/attachments", authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN", "DIRECTOR", "FINANCE", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"), uploadSingleFile("file"), validate(eventIdSchema), communicationController.addEventAttachment);
+communicationRouter.get("/events/:id/attachments/:attachmentId", validate(eventAttachmentSchema), communicationController.downloadEventAttachment);
 communicationRouter.post(
-  "/events/:id/submit",
-  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"),
+  "/events/:id/schedule",
+  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN", "DIRECTOR", "FINANCE", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"),
   validate(eventIdSchema),
-  communicationController.submitEvent,
-);
-communicationRouter.post(
-  "/events/:id/director-review",
-  authorize("DIRECTOR", "SYSTEM_ADMIN"),
-  validate(eventReviewSchema),
-  communicationController.directorReview,
-);
-communicationRouter.post(
-  "/events/:id/finance-review",
-  authorize("FINANCE", "SYSTEM_ADMIN"),
-  validate(eventFinanceReviewSchema),
-  communicationController.financeReview,
+  communicationController.scheduleEvent,
 );
 communicationRouter.post(
   "/events/:id/payments",
@@ -103,7 +99,7 @@ communicationRouter.get(
 );
 communicationRouter.post(
   "/events/:id/status",
-  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"),
+  authorize("SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN", "DIRECTOR", "FINANCE", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "LECTURER"),
   validate(eventStatusSchema),
   communicationController.updateEventStatus,
 );

@@ -66,9 +66,11 @@ export const createAnnouncementSchema = z.object({
       "OTHER",
     ]),
     ...recipientFields,
+    recipientRoles: z.array(z.enum(["STUDENT", "LECTURER", "SECRETARIAT", "FINANCE", "ADMINISTRATION", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "DIRECTOR", "MEDIA", "SYSTEM_ADMIN"])).max(10).default([]),
     expiresAt: z.coerce.date().optional(),
   }).superRefine((body, context) => {
-    validateRecipients(body, context);
+    if (body.audience === "SPECIFIC_USERS" && !body.recipientIds.length && !body.recipientRoles.length) context.addIssue({ code: "custom", message: "Select recipients or roles", path: ["recipientIds"] });
+    if (body.audience !== "SPECIFIC_USERS" && (body.recipientIds.length || body.recipientRoles.length)) context.addIssue({ code: "custom", message: "Use selected users for role or individual recipients", path: ["audience"] });
     if (body.expiresAt && body.expiresAt <= new Date()) {
       context.addIssue({
         code: "custom",
@@ -142,6 +144,7 @@ export const createEventSchema = z.object({
     description: z.string().trim().min(3).max(10000),
     location: z.string().trim().min(2).max(255),
     spoc: z.string().trim().min(2).max(180),
+    spocUserId: uuid.optional(),
     startsAt: z.coerce.date(),
     endsAt: z.coerce.date().optional(),
     category: z.enum([
@@ -153,14 +156,19 @@ export const createEventSchema = z.object({
       "OTHER",
     ]).default("GENERAL"),
     ...recipientFields,
-    requiresDirectorApproval: z.boolean().default(true),
+    recipientRoles: z.array(z.enum(["STUDENT", "LECTURER", "SECRETARIAT", "FINANCE", "ADMINISTRATION", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "DIRECTOR", "MEDIA", "SYSTEM_ADMIN"])).max(10).default([]),
     requiresPayment: z.boolean().default(false),
     amount: z.coerce.number().finite().min(0).max(9999999999.99).default(0),
     beneficiaryName: optionalText(180),
     destinationProvider: optionalText(120),
     destinationAccount: optionalText(120),
   }).superRefine((body, context) => {
-    validateRecipients(body, context);
+    if (body.audience === "SPECIFIC_USERS" && !body.recipientIds.length && !body.recipientRoles.length) {
+      context.addIssue({ code: "custom", message: "Select recipients or roles", path: ["recipientIds"] });
+    }
+    if (body.audience !== "SPECIFIC_USERS" && (body.recipientIds.length || body.recipientRoles.length)) {
+      context.addIssue({ code: "custom", message: "Use selected users for role or individual recipients", path: ["audience"] });
+    }
     if (body.endsAt && body.endsAt < body.startsAt) {
       context.addIssue({
         code: "custom",
@@ -192,41 +200,36 @@ export const createEventSchema = z.object({
   }),
 });
 
+export const updateEventSchema = z.object({
+  params: z.object({ id: uuid }),
+  body: z.object({
+    title: z.string().trim().min(3).max(180),
+    description: z.string().trim().min(3).max(10000),
+    location: z.string().trim().min(2).max(255),
+    spoc: z.string().trim().min(2).max(180),
+    spocUserId: uuid,
+    startsAt: z.coerce.date(),
+    endsAt: z.coerce.date().nullable(),
+    category: z.enum(["ACADEMIC", "STUDENT", "STAFF", "GRADUATION", "GENERAL", "OTHER"]),
+    expectedUpdatedAt: z.coerce.date(),
+    audience: z.literal("SPECIFIC_USERS").optional(),
+    recipientIds: z.array(uuid).max(500).optional(),
+    recipientRoles: z.array(z.enum(["STUDENT", "LECTURER", "SECRETARIAT", "FINANCE", "ADMINISTRATION", "HEAD_OF_PROGRAMS", "HEAD_OF_HOSOM", "DIRECTOR", "MEDIA", "SYSTEM_ADMIN"])).max(10).optional(),
+  }).superRefine((body, context) => {
+    if (body.endsAt && body.endsAt < body.startsAt) {
+      context.addIssue({ code: "custom", message: "Event end must be after its start", path: ["endsAt"] });
+    }
+    const changingRecipients = body.audience !== undefined || body.recipientIds !== undefined || body.recipientRoles !== undefined;
+    if (changingRecipients && (body.audience !== "SPECIFIC_USERS" || !(body.recipientIds?.length || body.recipientRoles?.length))) {
+      context.addIssue({ code: "custom", message: "Select recipients or roles", path: ["recipientIds"] });
+    }
+  }),
+});
+
 export const eventIdSchema = z.object({ params: z.object({ id: uuid }) });
+export const eventAttachmentSchema = z.object({ params: z.object({ id: uuid, attachmentId: uuid }) });
 export const eventPaymentReceiptSchema = z.object({
   params: z.object({ id: uuid, paymentId: uuid }),
-});
-
-export const eventReviewSchema = z.object({
-  params: z.object({ id: uuid }),
-  body: z.object({
-    action: z.enum(["APPROVE", "RETURN", "REJECT"]),
-    note: z.string().trim().max(2000).optional(),
-  }).superRefine((body, context) => {
-    if (body.action !== "APPROVE" && !body.note) {
-      context.addIssue({
-        code: "custom",
-        message: "A note is required when returning or rejecting an event",
-        path: ["note"],
-      });
-    }
-  }),
-});
-
-export const eventFinanceReviewSchema = z.object({
-  params: z.object({ id: uuid }),
-  body: z.object({
-    action: z.enum(["APPROVE_PAYMENT", "RETURN"]),
-    note: z.string().trim().max(2000).optional(),
-  }).superRefine((body, context) => {
-    if (body.action === "RETURN" && !body.note) {
-      context.addIssue({
-        code: "custom",
-        message: "A note is required when returning an event",
-        path: ["note"],
-      });
-    }
-  }),
 });
 
 export const recordEventPaymentSchema = z.object({

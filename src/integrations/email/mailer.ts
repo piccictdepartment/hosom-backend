@@ -5,7 +5,9 @@ import type Mail from "nodemailer/lib/mailer/index.js";
 import { env } from "../../config/env.js";
 
 export type OutgoingEmail = {
-  to: string;
+  to: string | string[];
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   html: string;
   text: string;
@@ -95,6 +97,8 @@ export async function sendEmail(message: OutgoingEmail) {
     from: { name: env.SYSTEM_SMTP_FROM_NAME, address: fromAddress },
     replyTo: fromAddress,
     to: message.to,
+    cc: message.cc,
+    bcc: message.bcc,
     subject: message.subject,
     html: message.html,
     text: message.text,

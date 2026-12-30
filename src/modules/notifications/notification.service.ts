@@ -120,13 +120,31 @@ export async function getUnreadNotificationCount(userId: string) {
   return prisma.inAppNotification.count({ where: { userId, readAt: null } });
 }
 
+export async function deleteNotification(id: string, userId: string) {
+  const result = await prisma.inAppNotification.deleteMany({
+    where: { id, userId },
+  });
+  return result.count > 0;
+}
+
+export async function clearAllNotifications(userId: string) {
+  const result = await prisma.inAppNotification.deleteMany({
+    where: { userId },
+  });
+  return { deleted: result.count };
+}
+
 function notificationPath(href: string) {
   return href.split(/[?#]/)[0] || href;
 }
 
 /** Unread activity counts keyed by the notification destination path. */
 export async function getUnreadNavBadges(userId: string) {
-  const [rows, unreadCount] = await prisma.$transaction([
+  // These are independent, read-only queries. Running them in a transaction
+  // holds a connection while the database is under load and can exceed
+  // Prisma's short transaction timeout (P2028), turning a harmless badge
+  // refresh into a 500 response.
+  const [rows, unreadCount] = await Promise.all([
     prisma.inAppNotification.findMany({
       where: { userId, readAt: null, href: { not: null } },
       select: { href: true },
@@ -180,6 +198,8 @@ export const notificationService = {
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
+  deleteNotification,
+  clearAllNotifications,
   getUnreadNavBadges,
   markNotificationsReadForPaths,
 };

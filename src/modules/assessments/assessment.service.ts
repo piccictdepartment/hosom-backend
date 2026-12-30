@@ -940,7 +940,7 @@ export const assessmentService = {
   },
 
   exitAttempt(userId: string, attemptId: string, ctx: SittingContext) {
-    return sittingService.exitAttempt(userId, attemptId, ctx);
+    return this.submitAttempt(userId, attemptId, [], ctx);
   },
 
   heartbeat(userId: string, attemptId: string, ctx: SittingContext) {

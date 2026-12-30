@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { sendEmailInBackground, supportEmail } from "./mailer.js";
 import { renderAccountCreatedEmail } from "./templates/accountCreated.js";
 import { renderEnrolmentConfirmedEmail } from "./templates/enrolmentConfirmed.js";
+import { renderPasswordResetEmail } from "./templates/passwordReset.js";
 import { renderPaymentReceivedEmail } from "./templates/paymentReceived.js";
 
 /**
@@ -23,6 +24,24 @@ export function notifyAccountCreated(input: {
   sendEmailInBackground("account-created", async () => ({
     to: input.email,
     ...renderAccountCreatedEmail({
+      ...input,
+      siteUrl: env.PUBLIC_SITE_URL,
+      supportEmail: supportEmail(),
+    }),
+  }));
+}
+
+/** Send the one-time link for choosing a new password. */
+export function notifyPasswordReset(input: {
+  email: string;
+  firstName: string;
+  surname: string;
+  token: string;
+  expiresInMinutes: number;
+}) {
+  sendEmailInBackground("password-reset", async () => ({
+    to: input.email,
+    ...renderPasswordResetEmail({
       ...input,
       siteUrl: env.PUBLIC_SITE_URL,
       supportEmail: supportEmail(),

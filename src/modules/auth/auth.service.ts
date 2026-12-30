@@ -6,6 +6,8 @@ import { AppError } from "../../core/errors/AppError.js";
 import { issueToken, parseJwtExpiresMs } from "../../core/security/jwt.js";
 import { comparePassword, hashPassword } from "../../core/security/password.js";
 import type { Role } from "../../generated/prisma/client.js";
+import { notifyPasswordReset } from "../../integrations/email/notifications.js";
+import { passwordResetUrl } from "../../integrations/email/templates/passwordReset.js";
 import { userRepository } from "../users/user.repository.js";
 import { assertNotLockedOut, recordSignIn } from "../audit-logs/audit.service.js";
 import type {
@@ -186,7 +188,7 @@ export const authService = {
   async forgotPassword(email: string) {
     const user = await prisma.user.findUnique({
       where: { email },
-      select: { id: true, isActive: true, email: true },
+      select: { id: true, isActive: true, email: true, firstName: true, surname: true },
     });
 
     if (!user || !user.isActive) {
@@ -213,8 +215,16 @@ export const authService = {
       }),
     ]);
 
+    notifyPasswordReset({
+      email: user.email,
+      firstName: user.firstName,
+      surname: user.surname,
+      token: rawToken,
+      expiresInMinutes: RESET_TOKEN_TTL_MS / 60_000,
+    });
+
     if (env.NODE_ENV === "development") {
-      console.info(`[DEV] Password reset token generated for ${user.email}: ${rawToken}`);
+      console.info(`[DEV] Password reset link for ${user.email}: ${passwordResetUrl(env.PUBLIC_SITE_URL, rawToken)}`);
     }
 
     return {

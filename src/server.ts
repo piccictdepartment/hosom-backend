@@ -47,16 +47,21 @@ server.on("error", (error) => {
   shutdown("HTTP server error", 1);
 });
 
-try {
-  await prisma.$connect();
-  await prisma.user.count();
-  server.listen(env.PORT, env.HOST, () => {
-    console.info(`HOSOM API listening on ${env.HOST}:${env.PORT}`);
-  });
-  stopEmailJob = startEmailJob();
-  stopCalendarJob = startAcademicCalendarJob();
-} catch (error) {
-  console.error("API startup failed", error);
-  await prisma.$disconnect();
-  process.exitCode = 1;
+// Kept inside a function: hosts that load the app with require() cannot use top-level await.
+async function start() {
+  try {
+    await prisma.$connect();
+    await prisma.user.count();
+    server.listen(env.PORT, env.HOST, () => {
+      console.info(`HOSOM API listening on ${env.HOST}:${env.PORT}`);
+    });
+    stopEmailJob = startEmailJob();
+    stopCalendarJob = startAcademicCalendarJob();
+  } catch (error) {
+    console.error("API startup failed", error);
+    await prisma.$disconnect();
+    process.exitCode = 1;
+  }
 }
+
+void start();

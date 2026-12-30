@@ -11,12 +11,16 @@ import type {
   Role,
 } from "../../generated/prisma/client.js";
 import { storageService } from "../../integrations/storage/storage.service.js";
-import { notifyRole, notifyUsers } from "../notifications/notification.service.js";
+import { notifyUsers } from "../notifications/notification.service.js";
 
 type RecipientInput = {
   audience: CommunicationAudience;
   recipientIds: string[];
 };
+
+const legacyEventStatuses: InstitutionalEventStatus[] = [
+  "DRAFT", "PENDING_DIRECTOR", "DIRECTOR_RETURNED", "PENDING_FINANCE", "FINANCE_RETURNED", "FINANCE_REVIEWED",
+];
 
 const announcementInclude = {
   createdBy: {
@@ -32,6 +36,8 @@ const eventInclude = {
   createdBy: {
     select: { id: true, firstName: true, middleName: true, surname: true, role: true },
   },
+  spocUser: { select: { id: true, firstName: true, middleName: true, surname: true, email: true, role: true } },
+  attachments: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, createdAt: true } },
   recipients: {
     select: {
       user: {
@@ -69,6 +75,7 @@ const eventInclude = {
 async function resolveRecipientIds(
   transaction: Prisma.TransactionClient,
   input: RecipientInput,
+  allowEmptySpecific = false,
 ) {
   const ids = [...new Set(input.recipientIds)];
   const where: Prisma.UserWhereInput = { isActive: true };
@@ -86,7 +93,7 @@ async function resolveRecipientIds(
   });
   if (
     input.audience === "SPECIFIC_USERS" &&
-    (ids.length === 0 || users.length !== ids.length)
+    ((!allowEmptySpecific && ids.length === 0) || users.length !== ids.length)
   ) {
     throw new AppError(
       400,
@@ -98,17 +105,18 @@ async function resolveRecipientIds(
 }
 
 export async function searchRecipients(search: string) {
+  const terms = search.trim().split(/\s+/).filter(Boolean);
   const users = await prisma.user.findMany({
     where: {
       isActive: true,
-      ...(search
+      ...(terms.length
         ? {
-            OR: [
-              { firstName: { contains: search } },
-              { middleName: { contains: search } },
-              { surname: { contains: search } },
-              { email: { contains: search } },
-            ],
+            AND: terms.map((term) => ({ OR: [
+              { firstName: { contains: term } },
+              { middleName: { contains: term } },
+              { surname: { contains: term } },
+              { email: { contains: term } },
+            ] })),
           }
         : {}),
     },
@@ -136,25 +144,31 @@ export async function createAnnouncement(
     category: AnnouncementCategory;
     audience: CommunicationAudience;
     recipientIds: string[];
+    recipientRoles?: Role[];
     expiresAt?: Date;
   },
   createdById: string,
 ) {
   return prisma.$transaction(async (transaction) => {
-    const userIds = await resolveRecipientIds(transaction, input);
+    const userIds = await resolveRecipientIds(transaction, input, Boolean(input.recipientRoles?.length));
+    if (input.recipientRoles?.length) {
+      const roleUsers = await transaction.user.findMany({ where: { isActive: true, role: { in: input.recipientRoles } }, select: { id: true } });
+      userIds.push(...roleUsers.map((recipient) => recipient.id));
+    }
+    const uniqueUserIds = [...new Set(userIds)];
     const announcement = await transaction.announcement.create({
       data: {
         title: input.title,
         body: input.body,
         category: input.category,
-        audience: input.audience,
+        audience: input.recipientRoles?.length ? "SPECIFIC_USERS" : input.audience,
         createdById,
         expiresAt: input.expiresAt,
-        recipients: { createMany: { data: userIds.map((userId) => ({ userId })) } },
+        recipients: { createMany: { data: uniqueUserIds.map((userId) => ({ userId })) } },
       },
       include: announcementInclude,
     });
-    await notifyUsers(transaction, userIds, {
+    await notifyUsers(transaction, uniqueUserIds, {
       title: input.title,
       message: input.body,
       type: "ANNOUNCEMENT",
@@ -306,12 +320,13 @@ export async function createEvent(
     description: string;
     location: string;
     spoc: string;
+    spocUserId?: string;
     startsAt: Date;
     endsAt?: Date;
     category: InstitutionalEventCategory;
     audience: CommunicationAudience;
     recipientIds: string[];
-    requiresDirectorApproval: boolean;
+    recipientRoles: Role[];
     requiresPayment: boolean;
     amount: number;
     beneficiaryName?: string;
@@ -322,30 +337,147 @@ export async function createEvent(
 ) {
   const id = randomUUID();
   return prisma.$transaction(async (transaction) => {
-    const userIds = await resolveRecipientIds(transaction, input);
-    return transaction.institutionalEvent.create({
+    const userIds = await resolveRecipientIds(transaction, input, input.recipientRoles.length > 0);
+    if (input.recipientRoles.length) {
+      const roleUsers = await transaction.user.findMany({ where: { isActive: true, role: { in: input.recipientRoles } }, select: { id: true } });
+      roleUsers.forEach((user) => userIds.push(user.id));
+    }
+    const spocUser = input.spocUserId ? await transaction.user.findFirst({ where: { id: input.spocUserId, isActive: true }, select: { id: true, firstName: true, middleName: true, surname: true } }) : null;
+    if (input.spocUserId && !spocUser) throw new AppError(400, "INVALID_SPOC", "Select an active user as the SPOC");
+    if (spocUser) userIds.push(spocUser.id);
+    const event = await transaction.institutionalEvent.create({
       data: {
         id,
         title: input.title,
         description: input.description,
         location: input.location,
-        spoc: input.spoc,
+        spoc: spocUser ? [spocUser.firstName, spocUser.middleName, spocUser.surname].filter(Boolean).join(" ") : input.spoc,
+        spocUserId: spocUser?.id,
         startsAt: input.startsAt,
         endsAt: input.endsAt,
         category: input.category,
         audience: input.audience,
-        requiresDirectorApproval: input.requiresDirectorApproval,
+        requiresDirectorApproval: false,
         requiresPayment: input.requiresPayment,
         amount: input.requiresPayment ? input.amount : 0,
         beneficiaryName: input.requiresPayment ? input.beneficiaryName : null,
         destinationProvider: input.requiresPayment ? input.destinationProvider : null,
         destinationAccount: input.requiresPayment ? input.destinationAccount : null,
         createdById,
-        recipients: { createMany: { data: userIds.map((userId) => ({ userId })) } },
+        status: "SCHEDULED",
+        submittedAt: new Date(),
+        recipients: { createMany: { data: [...new Set(userIds)].map((userId) => ({ userId })) } },
       },
       include: eventInclude,
     });
+    await notifyUsers(transaction, [...new Set(userIds)], scheduledNotification(event));
+    return event;
   });
+}
+
+export async function updateEvent(
+  id: string,
+  input: {
+    title: string;
+    description: string;
+    location: string;
+    spoc: string;
+    spocUserId: string;
+    startsAt: Date;
+    endsAt: Date | null;
+    category: InstitutionalEventCategory;
+    expectedUpdatedAt: Date;
+    audience?: "SPECIFIC_USERS";
+    recipientIds?: string[];
+    recipientRoles?: Role[];
+  },
+  actorId: string,
+  actorRole: Role,
+) {
+  return prisma.$transaction(async (transaction) => {
+    const event = await transaction.institutionalEvent.findUnique({ where: { id }, select: { createdById: true, updatedAt: true } });
+    if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
+    if (event.createdById !== actorId && !["SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"].includes(actorRole)) {
+      throw new AppError(403, "EVENT_EDIT_FORBIDDEN", "Only the event creator or event administrators can edit it");
+    }
+    if (event.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()) {
+      throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed; refresh and try again");
+    }
+    const spocUser = await transaction.user.findFirst({ where: { id: input.spocUserId, isActive: true }, select: { id: true, firstName: true, middleName: true, surname: true } });
+    if (!spocUser) throw new AppError(400, "INVALID_SPOC", "Select an active user as the person in charge");
+
+    const replacingRecipients = input.audience === "SPECIFIC_USERS";
+    let userIds: string[];
+    if (replacingRecipients) {
+      userIds = await resolveRecipientIds(transaction, { audience: "SPECIFIC_USERS", recipientIds: input.recipientIds ?? [] }, Boolean(input.recipientRoles?.length));
+      if (input.recipientRoles?.length) {
+        const roleUsers = await transaction.user.findMany({ where: { isActive: true, role: { in: input.recipientRoles } }, select: { id: true } });
+        userIds.push(...roleUsers.map((user) => user.id));
+      }
+    } else {
+      const recipients = await transaction.eventRecipient.findMany({ where: { eventId: id }, select: { userId: true } });
+      userIds = recipients.map((recipient) => recipient.userId);
+    }
+    userIds = [...new Set([...userIds, spocUser.id])];
+    const editTime = new Date(Math.max(Date.now(), input.expectedUpdatedAt.getTime() + 1));
+
+    const updated = await transaction.institutionalEvent.updateMany({
+      where: { id, updatedAt: input.expectedUpdatedAt },
+      data: {
+        title: input.title,
+        description: input.description,
+        location: input.location,
+        spoc: [spocUser.firstName, spocUser.middleName, spocUser.surname].filter(Boolean).join(" "),
+        spocUserId: spocUser.id,
+        startsAt: input.startsAt,
+        endsAt: input.endsAt,
+        category: input.category,
+        editedAt: editTime,
+        updatedAt: editTime,
+        ...(replacingRecipients ? { audience: "SPECIFIC_USERS" as const } : {}),
+      },
+    });
+    if (updated.count !== 1) throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed; refresh and try again");
+    if (replacingRecipients) {
+      await transaction.eventRecipient.deleteMany({ where: { eventId: id } });
+      await transaction.eventRecipient.createMany({ data: userIds.map((userId) => ({ eventId: id, userId })) });
+    } else {
+      await transaction.eventRecipient.createMany({ data: [{ eventId: id, userId: spocUser.id }], skipDuplicates: true });
+    }
+    await notifyUsers(transaction, userIds, {
+      title: `Event updated: ${input.title}`,
+      message: "Event details have changed. Check the event for the latest date, time, and location.",
+      type: "EVENT",
+      entityType: "event",
+      entityId: id,
+      href: "/portal/events",
+    });
+    return transaction.institutionalEvent.findUniqueOrThrow({ where: { id }, include: eventInclude });
+  });
+}
+
+export async function addEventAttachment(eventId: string, actorId: string, actorRole: Role, file?: Express.Multer.File) {
+  if (!file) throw new AppError(400, "FILE_REQUIRED", "Select a document to attach");
+  const allowed = new Set(["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "image/jpeg", "image/png", "image/webp"]);
+  if (!allowed.has(file.mimetype)) throw new AppError(400, "UNSUPPORTED_FILE_TYPE", "Attach a document or image");
+  const event = await prisma.institutionalEvent.findUnique({ where: { id: eventId }, select: { createdById: true } });
+  if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
+  if (event.createdById !== actorId && !["SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"].includes(actorRole)) throw new AppError(403, "EVENT_ATTACHMENT_FORBIDDEN", "Only the event creator or event administrators can attach documents");
+  const stored = await storageService.saveFile(file, "general");
+  try {
+    return await prisma.eventAttachment.create({ data: { eventId, storageKey: stored.storageKey, originalName: file.originalname, mimeType: file.mimetype, sizeBytes: file.size } });
+  } catch (error) {
+    await storageService.deleteFile(stored.storageKey);
+    throw error;
+  }
+}
+
+export async function getEventAttachment(eventId: string, attachmentId: string, actorId: string, actorRole: Role) {
+  const attachment = await prisma.eventAttachment.findFirst({ where: { id: attachmentId, eventId }, include: { event: { select: { createdById: true, status: true, requiresPayment: true, recipients: { where: { userId: actorId }, select: { id: true } } } } } });
+  if (!attachment) throw new AppError(404, "EVENT_ATTACHMENT_NOT_FOUND", "Event attachment not found");
+  const canReview = actorRole === "SYSTEM_ADMIN" || ((actorRole === "SECRETARIAT" || actorRole === "ADMINISTRATION") && attachment.event.status !== "DRAFT") || (actorRole === "FINANCE" && attachment.event.requiresPayment);
+  if (attachment.event.createdById !== actorId && !attachment.event.recipients.length && !canReview) throw new AppError(403, "EVENT_ATTACHMENT_FORBIDDEN", "You cannot access this attachment");
+  return { originalName: attachment.originalName, stored: await storageService.open(attachment.storageKey) };
 }
 
 export async function listEvents(
@@ -362,29 +494,15 @@ export async function listEvents(
   if (query.category) where.category = query.category;
   if (["SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"].includes(actorRole)) {
     if (query.status) where.status = query.status;
-  } else if (actorRole === "DIRECTOR") {
-    where.status = "PENDING_DIRECTOR";
-    if (query.status && query.status !== "PENDING_DIRECTOR") where.id = "no-matching-event";
   } else if (actorRole === "FINANCE") {
-    where.requiresPayment = true;
-    const financeStatuses: InstitutionalEventStatus[] = [
-      "PENDING_FINANCE",
-      "FINANCE_REVIEWED",
-      "PARTIALLY_PAID",
-    ];
-    if (query.status && !financeStatuses.includes(query.status)) {
-      where.id = "no-matching-event";
-    } else {
-      where.status = query.status ?? { in: financeStatuses };
-    }
+    where.OR = [{ requiresPayment: true }, { createdById: actorId }, { recipients: { some: { userId: actorId } }, status: { in: ["SCHEDULED", "COMPLETED", "CANCELLED"] } }];
+    if (query.status) where.status = query.status;
   } else {
-    where.recipients = { some: { userId: actorId } };
-    where.status = query.status
-      ? query.status
-      : { in: ["SCHEDULED", "COMPLETED", "CANCELLED"] };
-    if (query.status && !["SCHEDULED", "COMPLETED", "CANCELLED"].includes(query.status)) {
-      where.id = "no-matching-event";
-    }
+    where.OR = [
+      { createdById: actorId },
+      { recipients: { some: { userId: actorId } }, status: { in: ["SCHEDULED", "COMPLETED", "CANCELLED"] } },
+    ];
+    if (query.status) where.status = query.status;
   }
   const [items, total] = await prisma.$transaction([
     prisma.institutionalEvent.findMany({
@@ -399,27 +517,22 @@ export async function listEvents(
   return { items, total, page: query.page, limit: query.limit };
 }
 
-export async function submitEvent(id: string, actorId: string, actorRole: Role) {
+export async function scheduleEvent(id: string, actorId: string, actorRole: Role) {
   const event = await prisma.institutionalEvent.findUnique({ where: { id } });
   if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
-  if (event.createdById !== actorId && actorRole !== "SYSTEM_ADMIN") {
-    throw new AppError(403, "EVENT_SUBMIT_FORBIDDEN", "Only the event creator can submit it");
+  if (event.createdById !== actorId && !["SECRETARIAT", "ADMINISTRATION", "SYSTEM_ADMIN"].includes(actorRole)) {
+    throw new AppError(403, "EVENT_SCHEDULE_FORBIDDEN", "Only the event creator or event administrators can schedule it");
   }
-  if (!["DRAFT", "DIRECTOR_RETURNED", "FINANCE_RETURNED"].includes(event.status)) {
-    throw new AppError(409, "EVENT_NOT_SUBMITTABLE", "This event cannot be submitted in its current state");
+  if (!legacyEventStatuses.includes(event.status)) {
+    throw new AppError(409, "EVENT_NOT_SCHEDULABLE", "This event cannot be scheduled in its current state");
   }
-  const toStatus: InstitutionalEventStatus = event.requiresDirectorApproval
-    ? "PENDING_DIRECTOR"
-    : event.requiresPayment
-      ? "PENDING_FINANCE"
-      : "SCHEDULED";
   await prisma.$transaction(async (transaction) => {
     const updated = await transaction.institutionalEvent.updateMany({
       where: { id, status: event.status },
-      data: { status: toStatus, submittedAt: new Date() },
+      data: { status: "SCHEDULED", submittedAt: new Date(), requiresDirectorApproval: false },
     });
     if (updated.count !== 1) {
-      throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed during submission; refresh and try again");
+      throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed; refresh and try again");
     }
     await createEventLog(transaction, {
       eventId: id,
@@ -427,136 +540,13 @@ export async function submitEvent(id: string, actorId: string, actorRole: Role) 
       actorRole,
       action: "SUBMITTED",
       fromStatus: event.status,
-      toStatus,
+      toStatus: "SCHEDULED",
     });
-    if (toStatus === "PENDING_DIRECTOR") {
-      await notifyRole(transaction, "DIRECTOR", {
-        title: "Event awaiting approval",
-        message: event.title,
-        type: "WORKFLOW",
-        entityType: "event",
-        entityId: id,
-        href: "/portal/events",
-      });
-    } else if (toStatus === "PENDING_FINANCE") {
-      await notifyRole(transaction, "FINANCE", {
-        title: "Event awaiting Finance review",
-        message: event.title,
-        type: "WORKFLOW",
-        entityType: "event",
-        entityId: id,
-        href: "/portal/events",
-      });
-    } else {
-      const recipients = await transaction.eventRecipient.findMany({
-        where: { eventId: id },
-        select: { userId: true },
-      });
-      await notifyUsers(transaction, recipients.map((recipient) => recipient.userId), scheduledNotification(event));
-    }
-  });
-  return findEvent(id);
-}
-
-export async function reviewEventByDirector(
-  id: string,
-  actorId: string,
-  actorRole: Role,
-  action: "APPROVE" | "RETURN" | "REJECT",
-  note?: string,
-) {
-  const event = await prisma.institutionalEvent.findUnique({ where: { id } });
-  if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
-  if (event.status !== "PENDING_DIRECTOR") {
-    throw new AppError(409, "EVENT_NOT_AWAITING_DIRECTOR", "This event is not awaiting Director review");
-  }
-  const toStatus: InstitutionalEventStatus = action === "APPROVE"
-    ? event.requiresPayment ? "PENDING_FINANCE" : "SCHEDULED"
-    : action === "RETURN" ? "DIRECTOR_RETURNED" : "REJECTED";
-  await prisma.$transaction(async (transaction) => {
-    const updated = await transaction.institutionalEvent.updateMany({
-      where: { id, status: "PENDING_DIRECTOR" },
-      data: { status: toStatus },
+    const recipients = await transaction.eventRecipient.findMany({
+      where: { eventId: id },
+      select: { userId: true },
     });
-    if (updated.count !== 1) {
-      throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed during review; refresh and try again");
-    }
-    await createEventLog(transaction, {
-      eventId: id,
-      actorId,
-      actorRole,
-      action: action === "APPROVE" ? "APPROVED" : action === "RETURN" ? "RETURNED" : "REJECTED",
-      fromStatus: "PENDING_DIRECTOR",
-      toStatus,
-      note,
-    });
-    await notifyUsers(transaction, [event.createdById], {
-      title: action === "APPROVE" ? "Event approved by Director" : `Event ${action.toLowerCase()}ed`,
-      message: note || event.title,
-      type: "WORKFLOW",
-      entityType: "event",
-      entityId: id,
-      href: "/portal/events",
-    });
-    if (toStatus === "PENDING_FINANCE") {
-      await notifyRole(transaction, "FINANCE", {
-        title: "Event awaiting Finance review",
-        message: event.title,
-        type: "WORKFLOW",
-        entityType: "event",
-        entityId: id,
-        href: "/portal/events",
-      });
-    } else if (toStatus === "SCHEDULED") {
-      const recipients = await transaction.eventRecipient.findMany({
-        where: { eventId: id },
-        select: { userId: true },
-      });
-      await notifyUsers(transaction, recipients.map((recipient) => recipient.userId), scheduledNotification(event));
-    }
-  });
-  return findEvent(id);
-}
-
-export async function reviewEventByFinance(
-  id: string,
-  actorId: string,
-  actorRole: Role,
-  action: "APPROVE_PAYMENT" | "RETURN",
-  note?: string,
-) {
-  const event = await prisma.institutionalEvent.findUnique({ where: { id } });
-  if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
-  if (event.status !== "PENDING_FINANCE") {
-    throw new AppError(409, "EVENT_NOT_AWAITING_FINANCE", "This event is not awaiting Finance review");
-  }
-  const toStatus: InstitutionalEventStatus =
-    action === "APPROVE_PAYMENT" ? "FINANCE_REVIEWED" : "FINANCE_RETURNED";
-  await prisma.$transaction(async (transaction) => {
-    const updated = await transaction.institutionalEvent.updateMany({
-      where: { id, status: "PENDING_FINANCE" },
-      data: { status: toStatus },
-    });
-    if (updated.count !== 1) {
-      throw new AppError(409, "EVENT_STATE_CHANGED", "The event changed during review; refresh and try again");
-    }
-    await createEventLog(transaction, {
-      eventId: id,
-      actorId,
-      actorRole,
-      action: action === "APPROVE_PAYMENT" ? "FINANCE_APPROVED" : "RETURNED",
-      fromStatus: "PENDING_FINANCE",
-      toStatus,
-      note,
-    });
-    await notifyUsers(transaction, [event.createdById], {
-      title: action === "APPROVE_PAYMENT" ? "Event payment approved" : "Event returned by Finance",
-      message: note || event.title,
-      type: "WORKFLOW",
-      entityType: "event",
-      entityId: id,
-      href: "/portal/events",
-    });
+    await notifyUsers(transaction, recipients.map((recipient) => recipient.userId), scheduledNotification(event));
   });
   return findEvent(id);
 }
@@ -579,8 +569,8 @@ export async function recordEventPayment(
   }
   const event = await prisma.institutionalEvent.findUnique({ where: { id } });
   if (!event) throw new AppError(404, "EVENT_NOT_FOUND", "Event not found");
-  if (!["FINANCE_REVIEWED", "PARTIALLY_PAID"].includes(event.status)) {
-    throw new AppError(409, "EVENT_NOT_PAYABLE", "Finance must review this event before recording payment");
+  if (!event.requiresPayment || !["SCHEDULED", "PARTIALLY_PAID"].includes(event.status)) {
+    throw new AppError(409, "EVENT_NOT_PAYABLE", "Only scheduled events with a remaining budget can receive payment");
   }
   if (input.amount > Number(event.amount) - Number(event.amountPaid)) {
     throw new AppError(400, "PAYMENT_EXCEEDS_BALANCE", "Payment cannot exceed the remaining approved amount");
@@ -630,13 +620,6 @@ export async function recordEventPayment(
         entityId: id,
         href: "/portal/events",
       });
-      if (toStatus === "SCHEDULED") {
-        const recipients = await transaction.eventRecipient.findMany({
-          where: { eventId: id },
-          select: { userId: true },
-        });
-        await notifyUsers(transaction, recipients.map((recipient) => recipient.userId), scheduledNotification(event));
-      }
     });
   } catch (error) {
     await storageService.deleteFile(stored.storageKey);
@@ -776,7 +759,7 @@ export async function getDashboard(actorId: string) {
       }),
       prisma.requisition.count({ where: { status: { in: ["APPROVED", "PAID", "REJECTED"] } } }),
       prisma.institutionalEvent.count({
-        where: { status: { in: ["PENDING_DIRECTOR", "PENDING_FINANCE"] } },
+        where: { status: { in: legacyEventStatuses } },
       }),
       prisma.institutionalEvent.count({ where: { status: "COMPLETED" } }),
       prisma.announcement.count({
@@ -819,10 +802,11 @@ export const communicationService = {
   createAnnouncementFromRequisition,
   listAnnouncements,
   createEvent,
+  updateEvent,
+  addEventAttachment,
+  getEventAttachment,
   listEvents,
-  submitEvent,
-  reviewEventByDirector,
-  reviewEventByFinance,
+  scheduleEvent,
   recordEventPayment,
   getEventPaymentReceipt,
   changeEventStatus,

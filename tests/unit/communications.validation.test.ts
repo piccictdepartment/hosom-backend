@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createAnnouncementSchema,
   createEventSchema,
+  updateEventSchema,
   eventListSchema,
 } from "../../src/modules/communications/communication.validation.js";
 
@@ -62,7 +63,7 @@ test("payment events require a positive budget and destination details", () => {
   assert.equal(result.success, false);
 });
 
-test("events default to Director review and can be created without payment details", () => {
+test("events can be scheduled without approval or payment details", () => {
   const result = createEventSchema.safeParse({
     body: {
       title: "Academic planning meeting",
@@ -76,7 +77,7 @@ test("events default to Director review and can be created without payment detai
 
   assert.equal(result.success, true);
   if (result.success) {
-    assert.equal(result.data.body.requiresDirectorApproval, true);
+    assert.equal("requiresDirectorApproval" in result.data.body, false);
     assert.equal(result.data.body.requiresPayment, false);
     assert.equal(result.data.body.category, "GENERAL");
   }
@@ -97,4 +98,36 @@ test("events accept only known categories and can be filtered by category", () =
   assert.equal(invalidCategory.success, false);
   assert.equal(eventListSchema.safeParse({ query: { category: "GRADUATION" } }).success, true);
   assert.equal(eventListSchema.safeParse({ query: { category: "UNRELATED" } }).success, false);
+});
+
+test("operational events can target roles without selecting individual recipients", () => {
+  const base = {
+    title: "Operations briefing",
+    description: "Briefing for staff and students.",
+    location: "Main hall",
+    spoc: "Mary Tembo",
+    spocUserId: "11111111-1111-4111-8111-111111111111",
+    startsAt: "2027-07-14T09:00:00.000Z",
+    audience: "SPECIFIC_USERS",
+  };
+  assert.equal(createEventSchema.safeParse({ body: { ...base, recipientRoles: ["STUDENT", "LECTURER"] } }).success, true);
+  assert.equal(createEventSchema.safeParse({ body: { ...base, recipientRoles: [] } }).success, false);
+  assert.equal(createEventSchema.safeParse({ body: { ...base, recipientRoles: ["UNKNOWN"] } }).success, false);
+});
+
+test("event edits accept a cleared end date and reject an end before the start", () => {
+  const base = {
+    title: "Operations briefing",
+    description: "Updated briefing details.",
+    location: "Main hall",
+    spoc: "Mary Tembo",
+    spocUserId: "11111111-1111-4111-8111-111111111111",
+    startsAt: "2027-07-14T09:00:00.000Z",
+    endsAt: null,
+    category: "GENERAL",
+    expectedUpdatedAt: "2027-07-01T09:00:00.000Z",
+  };
+  const params = { id: "22222222-2222-4222-8222-222222222222" };
+  assert.equal(updateEventSchema.safeParse({ params, body: base }).success, true);
+  assert.equal(updateEventSchema.safeParse({ params, body: { ...base, endsAt: "2027-07-14T08:00:00.000Z" } }).success, false);
 });

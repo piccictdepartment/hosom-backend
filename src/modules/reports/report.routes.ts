@@ -14,3 +14,11 @@ reportRouter.get(
   validate(secretariatReportSchema),
   reportController.secretariat,
 );
+
+reportRouter.get(
+  "/administration",
+  authenticate,
+  authorize("ADMINISTRATION", "SYSTEM_ADMIN"),
+  validate(secretariatReportSchema),
+  reportController.administration,
+);

@@ -36,6 +36,13 @@ async function createAdminToken() {
 }
 
 async function resetDb() {
+  await prisma.externalMailMessage.deleteMany();
+  await prisma.externalOrganisation.deleteMany();
+  await prisma.institutionalEventPayment.deleteMany();
+  await prisma.institutionalEventLog.deleteMany();
+  await prisma.eventAttachment.deleteMany();
+  await prisma.eventRecipient.deleteMany();
+  await prisma.institutionalEvent.deleteMany();
   await prisma.feeReceipt.deleteMany();
   await prisma.feePayment.deleteMany();
   await prisma.studentFeeAccount.deleteMany();
@@ -67,6 +74,39 @@ after(async () => {
   }
 });
 
+test("external mail directory is shared with lecturers and protected from students", async () => {
+  const passwordHash = await hashPassword("TestPassword123!");
+  const lecturer = await prisma.user.create({ data: { firstName: "Test", surname: "Lecturer", email: "lecturer-mail@hosom.test", passwordHash, role: "LECTURER" } });
+  const student = await prisma.user.create({ data: { firstName: "Test", surname: "Student", email: "student-mail@hosom.test", passwordHash, role: "STUDENT" } });
+  const lecturerToken = (await authService.createSessionToken(lecturer.id, lecturer.role)).token;
+  const studentToken = (await authService.createSessionToken(student.id, student.role)).token;
+  const organisation = { name: "Partner School", email: "Partner@Example.org", contact: "Office", phone: "", address: "", notes: "" };
+
+  const created = await request(app).post("/api/external-mail/organisations")
+    .set("Authorization", `Bearer ${lecturerToken}`).send(organisation).expect(201);
+  assert.equal(created.body.data.email, "partner@example.org");
+
+  const listed = await request(app).get("/api/external-mail/organisations")
+    .set("Authorization", `Bearer ${lecturerToken}`).expect(200);
+  assert.equal(listed.body.data.length, 1);
+
+  await request(app).post("/api/external-mail/organisations")
+    .set("Authorization", `Bearer ${lecturerToken}`).send({ ...organisation, email: "PARTNER@example.org" }).expect(409);
+  await request(app).get("/api/external-mail/organisations")
+    .set("Authorization", `Bearer ${studentToken}`).expect(403);
+
+  const unavailable = await request(app).post("/api/external-mail/messages")
+    .set("Authorization", `Bearer ${lecturerToken}`)
+    .field("organisationIds", JSON.stringify([created.body.data.id]))
+    .field("subject", "Partnership")
+    .field("body", "Hello partner")
+    .expect(409);
+  assert.equal(unavailable.body.error.code, "EMAIL_NOT_CONFIGURED");
+
+  await request(app).delete(`/api/external-mail/organisations/${created.body.data.id}`)
+    .set("Authorization", `Bearer ${lecturerToken}`).expect(204);
+});
+
 test("event categories are saved and filterable in the event workspace", async () => {
   const token = await createAdminToken();
   const created = await request(app)
@@ -83,6 +123,8 @@ test("event categories are saved and filterable in the event workspace", async (
     })
     .expect(201);
   assert.equal(created.body.data.category, "GRADUATION");
+  assert.equal(created.body.data.status, "SCHEDULED");
+  assert.equal(created.body.data.requiresDirectorApproval, false);
 
   const matching = await request(app)
     .get("/api/communications/events?category=GRADUATION")
@@ -96,6 +138,75 @@ test("event categories are saved and filterable in the event workspace", async (
     .set("Authorization", `Bearer ${token}`)
     .expect(200);
   assert.equal(otherCategory.body.data.items.length, 0);
+});
+
+test("event edits set the edited marker and reject stale changes", async () => {
+  const token = await createAdminToken();
+  const admin = await prisma.user.findUniqueOrThrow({ where: { email: "test-admin@hosom.test" } });
+  const created = await request(app)
+    .post("/api/communications/events")
+    .set("Authorization", `Bearer ${token}`)
+    .send({
+      title: "Operations briefing",
+      description: "Original event details.",
+      location: "Main hall",
+      spoc: "Test Administrator",
+      spocUserId: admin.id,
+      startsAt: "2030-07-14T09:00:00.000Z",
+      audience: "SPECIFIC_USERS",
+      recipientIds: [admin.id],
+    })
+    .expect(201);
+  assert.equal(created.body.data.editedAt, null);
+
+  const edit = {
+    title: "Updated operations briefing",
+    description: "Updated event details.",
+    location: "Board room",
+    spoc: "Test Administrator",
+    spocUserId: admin.id,
+    startsAt: "2030-07-15T09:00:00.000Z",
+    endsAt: null,
+    category: "GENERAL",
+    expectedUpdatedAt: created.body.data.updatedAt,
+  };
+  const updated = await request(app)
+    .patch(`/api/communications/events/${created.body.data.id}`)
+    .set("Authorization", `Bearer ${token}`)
+    .send(edit)
+    .expect(200);
+  assert.equal(updated.body.data.title, edit.title);
+  assert.equal(updated.body.data.location, edit.location);
+  assert.ok(updated.body.data.editedAt);
+
+  await request(app)
+    .patch(`/api/communications/events/${created.body.data.id}`)
+    .set("Authorization", `Bearer ${token}`)
+    .send(edit)
+    .expect(409);
+});
+
+test("payment events schedule immediately without a review step", async () => {
+  const token = await createAdminToken();
+  const created = await request(app)
+    .post("/api/communications/events")
+    .set("Authorization", `Bearer ${token}`)
+    .send({
+      title: "Staff retreat",
+      description: "A retreat for the staff team.",
+      location: "Main hall",
+      spoc: "Mary Tembo",
+      startsAt: "2030-08-14T09:00:00.000Z",
+      audience: "ALL_USERS",
+      requiresPayment: true,
+      amount: 5000,
+      beneficiaryName: "Retreat venue",
+      destinationAccount: "123456789",
+    })
+    .expect(201);
+  assert.equal(created.body.data.status, "SCHEDULED");
+  assert.equal(created.body.data.requiresDirectorApproval, false);
+  assert.equal(created.body.data.requiresPayment, true);
 });
 
 test("authenticated users can add missing profile details but cannot replace saved values", async () => {

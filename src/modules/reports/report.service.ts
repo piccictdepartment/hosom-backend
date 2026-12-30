@@ -113,3 +113,52 @@ export async function getSecretariatReport(period: ReportPeriod) {
     },
   };
 }
+
+export async function getAdministrationReport(period: ReportPeriod) {
+  const createdAt = createdAtFilter(period);
+  const [staffStatuses, staffDepartments, staffAccounts, recordsByStatus, recordsByCategory, approvalActions, requisitions, keptDocuments, events, announcements] = await Promise.all([
+    prisma.staffProfile.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.staffProfile.groupBy({ by: ["department"], _count: { _all: true }, orderBy: { department: "asc" } }),
+    prisma.user.count({ where: { role: { not: "STUDENT" } } }),
+    prisma.record.groupBy({ by: ["status"], where: createdAt ? { createdAt } : {}, _count: { _all: true } }),
+    prisma.record.groupBy({ by: ["category"], where: createdAt ? { createdAt } : {}, _count: { _all: true } }),
+    prisma.recordApprovalLog.groupBy({ by: ["action"], where: createdAt ? { createdAt } : {}, _count: { _all: true } }),
+    prisma.requisition.groupBy({ by: ["status"], where: createdAt ? { createdAt } : {}, _count: { _all: true }, _sum: { amount: true, amountPaid: true } }),
+    prisma.recordDocument.count({ where: { kept: true, ...(createdAt ? { createdAt } : {}) } }),
+    prisma.institutionalEvent.groupBy({ by: ["status"], where: createdAt ? { createdAt } : {}, _count: { _all: true } }),
+    prisma.announcement.groupBy({ by: ["status"], where: createdAt ? { createdAt } : {}, _count: { _all: true } }),
+  ]);
+
+  const counts = <T extends GroupedCount>(rows: T[], key: (row: T) => string) =>
+    rows.map((row) => ({ label: key(row).replaceAll("_", " "), value: groupCount(row) }));
+  const total = (rows: GroupedCount[]) => rows.reduce((sum, row) => sum + groupCount(row), 0);
+  const profiles = total(staffStatuses);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    period,
+    summary: {
+      staffAccounts,
+      staffProfiles: profiles,
+      missingProfiles: Math.max(0, staffAccounts - profiles),
+      records: total(recordsByStatus),
+      approvalActions: total(approvalActions),
+      requisitions: total(requisitions),
+      keptDocuments,
+      events: total(events),
+      announcements: total(announcements),
+      requestedAmount: requisitions.reduce((sum, row) => sum + Number(row._sum.amount ?? 0), 0),
+      paidAmount: requisitions.reduce((sum, row) => sum + Number(row._sum.amountPaid ?? 0), 0),
+    },
+    charts: {
+      staffStatuses: counts(staffStatuses, (row) => row.status),
+      staffDepartments: counts(staffDepartments, (row) => row.department),
+      recordStatuses: counts(recordsByStatus, (row) => row.status),
+      recordCategories: counts(recordsByCategory, (row) => row.category),
+      approvalActions: counts(approvalActions, (row) => row.action),
+      requisitionStatuses: requisitions.map((row) => ({ label: row.status.replaceAll("_", " "), value: groupCount(row), requestedAmount: Number(row._sum.amount ?? 0), paidAmount: Number(row._sum.amountPaid ?? 0) })),
+      eventStatuses: counts(events, (row) => row.status),
+      announcementStatuses: counts(announcements, (row) => row.status),
+    },
+  };
+}
